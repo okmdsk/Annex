@@ -1,3 +1,176 @@
+[English](#english) | [日本語](#japanese)
+
+<a id="english"></a>
+# Annex — Windows 11 Pro → iPad Air 11-inch (M4) Ultra-Low-Latency Extended Display
+
+An ultra-low-latency extended display system that extends your Windows 11 Pro desktop onto an **iPad Air 11-inch (M4)** (`2360×1640 @ 60Hz`, 264 ppi) for a dual-monitor setup.
+
+## Architecture
+
+- **`windows-host/` (Rust)**: Captures the extended monitor via DXGI Desktop Duplication, composites the hardware cursor, converts to BT.709 NV12, and streams hardware-encoded H.264 via Windows Media Foundation (NVENC / QuickSync / AMF, with `CMSH264EncoderMFT` fallback).
+- **`ipad-client/AnnexCore/` (Swift Package)**: Shared binary protocol `AnnexWire v1`, H.264 Annex-B → AVCC parser, iPad Air 11-inch (M4) resolution profiles, touch coordinate mapping, and UDP discovery parsing.
+- **`ipad-client/AnnexDisplay/` (Native iPadOS App)**: SwiftUI + **VideoToolbox** hardware decoding + **Metal** zero-copy rendering. Forwards touch, Apple Pencil, two-finger gestures, and trackpad hover back to Windows.
+- **`scripts/`**: PowerShell script that adds `2360×1640 @ 60Hz` to Virtual Display Driver (IddCx / Secure Boot compatible) and checks the firewall and USB-C environment.
+- **`docs/protocol.md`**: `AnnexWire v1` binary protocol specification.
+
+### Connection Modes (Both Supported)
+- **USB-C Wired (Default, Fastest, Recommended)**: Connects automatically via Apple Mobile Device Service (`127.0.0.1:27015`, usbmuxd v1). Opens no network ports, making it the most secure option with zero wireless interference and ultra-low latency.
+- **Wi-Fi (LAN) (Opt-in)**: Enabled only when you turn on **Allow Wi-Fi Connections (LAN / PIN Auth)** in the system tray menu or pass `--mode both` / `--mode wifi`. Connects over the same local network via auto-discovery (UDP `9877`) or manual IP entry (TCP `9876`). Requires **HMAC-SHA256 challenge-response PIN authentication** on connect.
+
+> **Security Notice**
+> - By default, `annex-host` listens on **USB-C only (`--mode usb`)** and opens no network ports on startup.
+> - When using Wi-Fi, **PIN authentication (HMAC-SHA256 challenge-response) is mandatory**. If neither `--pin` nor the `ANNEX_PIN` environment variable is set, a random 6-digit PIN is generated automatically and shown in the system tray menu (click to copy or regenerate) and in the logs.
+> - **Video and input traffic over Wi-Fi is not TLS-encrypted (plaintext TCP)**. On shared or untrusted Wi-Fi networks (such as workplaces, universities, or hotels), keep Wi-Fi mode OFF and use **USB-C wired mode (default)**.
+
+---
+
+## 1. Windows 11 Pro Setup
+
+### (1) Install Virtual Display Driver (Create the 2nd Virtual Monitor)
+1. Download and install the latest release from [VirtualDrivers/Virtual-Display-Driver Releases](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases) (works with Secure Boot enabled).
+2. Confirm that the default folder `C:\VirtualDisplayDriver` has been created.
+
+### (2) Run the Resolution, Firewall & USB-C Verification Script
+Run the following in an elevated (Administrator) PowerShell:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\scripts\setup-vdd.ps1
+```
+
+This script performs the following steps:
+- Backs up `vdd_settings.xml` and adds iPad Air 11-inch (M4) resolutions (`2360×1640@60`, `1770×1230@60`, `1180×820@60`, `1920×1200@60`)
+- Restarts the Virtual Display Driver device to apply changes immediately
+- Adds inbound rules to Windows Defender Firewall (Private profile only) for TCP `9876` and UDP `9877`
+- Checks whether Apple Mobile Device Service (`127.0.0.1:27015`) is running
+
+### (3) Windows Display Settings
+Open **Settings → System → Display**, select the newly added virtual monitor, and configure:
+- Multiple displays: **Extend these displays**
+- Display resolution: **2360 × 1640**
+- Scale: **150% or 200%** (adjust for comfortable text readability)
+- Arrangement: Drag it to match your preferred cursor movement direction (e.g., to the right of your primary monitor)
+
+### (4) Using USB-C Wired Connection
+Install **Apple Devices** from the Microsoft Store or the desktop version of **iTunes** on Windows, and ensure `Apple Mobile Device Service` is running. On first connection, tap **Trust This Computer** on your iPad.
+
+### (5) Build and Run `annex-host.exe`
+Install Rust (MSVC toolchain) on Windows and run:
+
+```powershell
+cd windows-host
+cargo build --release
+
+# List all detected monitors
+.\target\release\annex-host.exe --list-monitors
+
+# Start (defaults to USB-C only; safest and fastest)
+.\target\release\annex-host.exe
+
+# Also enable Wi-Fi (LAN) (a 6-digit PIN is printed in the startup log)
+.\target\release\annex-host.exe --mode both
+
+# Run in system tray mode (hides console window; logs written to file)
+.\target\release\annex-host.exe --tray
+```
+
+#### System Tray GUI Controls
+When `annex-host.exe` runs (even without `--tray`), an icon appears in the notification area. Click it to control the host without restarting or passing CLI flags:
+- **Allow Wi-Fi Connections (LAN / PIN Auth)**: Toggle TCP `9876` / UDP `9877` listening ON/OFF (default: OFF)
+- **Wi-Fi PIN: xxxxxx (Click to copy)**: Shown while Wi-Fi is ON; click to copy the PIN to the clipboard
+- **Regenerate Wi-Fi PIN**: Immediately issue a new random 6-digit PIN
+- **Language / 言語**: Switch the tray UI between **English** and **日本語** (persisted automatically; defaults to OS language on first run)
+- **Move Windows to Primary Display / Open Log / Open Display Settings / Exit**
+
+#### Main CLI Options
+
+| Option | Default | Description |
+|---|---|---|
+| `--list-monitors` | — | Print index, resolution, and position of all detected monitors and exit |
+| `--monitor <INDEX>` | Auto-select | Explicitly specify the monitor index to stream |
+| `--port <PORT>` | `9876` | TCP port for Wi-Fi listening and USB-C tunneling |
+| `--fps <FPS>` | `60` | Target frame rate |
+| `--bitrate <MBPS>` | `25` | Target H.264 bitrate (Mbps) |
+| `--mode <usb\|both\|wifi>` | `usb` | Initial listening transport (Wi-Fi can be toggled ON/OFF later from the tray) |
+| `--pin <PIN>` | Auto-generated (6 digits) | Fixed PIN required for Wi-Fi connections (4+ chars; also configurable via `ANNEX_PIN`) |
+| `--lang <en\|ja>` | Saved / OS language | System tray UI language (also configurable via `ANNEX_LANG`) |
+| `--no-input` | Disabled | Disable forwarding touch/mouse input from the iPad |
+| `--tray` | Disabled | Hide the console window and run in the system tray (logs written to file) |
+
+#### Removing Firewall Rules (Uninstall)
+To remove the inbound rules added by `scripts\setup-vdd.ps1`, run the following in an elevated PowerShell:
+
+```powershell
+Remove-NetFirewallRule -DisplayName "Annex Display Host (TCP)", "Annex Display Host Discovery (UDP)"
+```
+
+---
+
+## 2. Mac / iPad Air 11-inch (M4) Setup
+
+1. Install **Xcode** from the Mac App Store.
+2. Open `ipad-client/AnnexDisplay.xcodeproj` in Xcode.
+3. In project settings → `AnnexDisplay` target → **Signing & Capabilities**, select your **Team** (change `PRODUCT_BUNDLE_IDENTIFIER` to a unique name if needed).
+4. Connect your iPad Air 11-inch (M4) to your Mac, then build and run (`Cmd+R`).
+5. On first launch, tap **Allow** for the iPad's **Local Network** permission prompt.
+6. **If using Wi-Fi**: Turn on **Allow Wi-Fi Connections (LAN / PIN Auth)** in the Windows system tray menu (or start with `--mode both` / `--mode wifi`), enter the displayed PIN in the **Wi-Fi Connection PIN** field in the iPad app, and then select your host to connect (no PIN is needed for USB-C wired connections).
+7. **Language switching**: Tap **EN | 日本語** in the top-right toolbar (or the language pill inside the expanded floating HUD) to switch immediately between English and Japanese (persisted automatically; defaults to the iPad system language on first launch).
+
+> **Tip**: You can run the `AnnexCore` unit tests directly on macOS:
+> ```bash
+> swift test --package-path ipad-client/AnnexCore
+> ```
+
+---
+
+## 3. Controls
+
+| Gesture (on iPad screen) | Windows Action |
+|---|---|
+| 1-finger tap / drag (including Apple Pencil) | Mouse move / left-click / drag |
+| 2-finger tap | Right-click |
+| 2-finger drag | Vertical & horizontal wheel scroll |
+| Trackpad / Apple Pencil hover | Mouse cursor move |
+
+Tap the small pill button in the top-right corner to open the **HUD**, providing:
+- Connection mode badge (`USB-C` / `Wi-Fi`)
+- Current resolution, FPS, and RTT (round-trip latency in ms)
+- Request keyframe (if video becomes corrupted)
+- Toggle touch input ON/OFF
+- Switch language (`EN` / `日本語`)
+- Disconnect
+
+---
+
+## 4. Troubleshooting
+
+### `2360×1640` is not available for the virtual display
+- Re-run `scripts\setup-vdd.ps1` as Administrator.
+- If the resolution still does not appear, open **Device Manager → Display adapters**, disable **Virtual Display Driver**, and then re-enable it.
+
+### Connecting via USB-C does not automatically show the screen
+- On Windows, verify that `Get-Service "Apple Mobile Device Service"` reports `Running`.
+- Verify that `Test-NetConnection 127.0.0.1 -Port 27015` returns `TcpTestSucceeded : True`.
+- On the iPad, open the Annex app and confirm that the lobby screen shows a green dot with **USB-C Wired Ready (Fastest)**.
+
+### Host is not auto-discovered or cannot connect over Wi-Fi
+- Confirm that **Allow Wi-Fi Connections** is ON in the Windows system tray (or that the host was started with `--mode both` / `--mode wifi`), and that the displayed PIN was entered accurately on the iPad.
+- Make sure both Windows and the iPad are on the same local network (an SSID that allows device-to-device communication, not guest Wi-Fi).
+- Confirm that the Windows network profile is set to **Private**.
+- Even if auto-discovery fails, you can connect by entering the Windows PC's IPv4 address (check with `ipconfig`) in the **Manual Connect** field on the iPad.
+
+---
+
+## 5. License & Disclaimer
+
+- This project is released under the **MIT License**. See [LICENSE](LICENSE) for details.
+- This is an unofficial personal project and is not affiliated with Microsoft Corporation or Apple Inc.
+- `Windows` / `Windows 11`, `iPad` / `iPad Air` / `Apple Pencil` / `Liquid Retina` / `Apple Devices` / `iTunes`, and other product names are trademarks or registered trademarks of their respective owners.
+- USB-C connection mode relies on the local communication behavior of Apple Mobile Device Service (`usbmuxd`), which may stop working after future OS or companion app updates.
+
+---
+
+<a id="japanese"></a>
 # Annex — Windows 11 Pro → iPad Air 11-inch (M4) 超低遅延拡張ディスプレイ
 
 Windows 11 Pro の画面を **iPad Air 11-inch (M4)**（`2360×1640 @ 60Hz`, 264 ppi）へ拡張して 2 画面で使うための超低遅延ディスプレイ出力システムです。
@@ -75,7 +248,8 @@ cargo build --release
 `annex-host.exe` を起動すると（`--tray` なしでも）通知領域にアイコンが表示されます。アイコンをクリックすると、再起動や CLI 引数なしで以下を操作できます。
 - **Wi-Fi 接続を許可 (LAN / PIN 認証)**: TCP `9876` / UDP `9877` の待受を ON / OFF 切替（既定 OFF）
 - **Wi-Fi PIN: xxxxxx (クリックでコピー)**: Wi-Fi ON 時に表示。クリックで PIN をクリップボードへコピー
-- **Wi-Fi PIN を再生成 (New PIN)**: 6 桁のランダム PIN を即時再発行
+- **Wi-Fi PIN を再生成**: 6 桁のランダム PIN を即時再発行
+- **Language / 言語**: トレイ UI の表示言語を **English** / **日本語** で切替（設定は自動保存。初回は OS 言語に従います）
 - **ウィンドウをメイン画面に戻す / ログを開く / ディスプレイ設定を開く / 終了**
 
 #### 主な CLI オプション
@@ -89,6 +263,7 @@ cargo build --release
 | `--bitrate <MBPS>` | `25` | H.264 目標ビットレート（Mbps） |
 | `--mode <usb\|both\|wifi>` | `usb` | 起動時の待受トランスポート（トレイから後から Wi-Fi を ON/OFF 可能） |
 | `--pin <PIN>` | 自動生成（6桁） | Wi-Fi 接続時に要求する固定 PIN（4文字以上。環境変数 `ANNEX_PIN` でも指定可） |
+| `--lang <en\|ja>` | 保存値 / OS 言語 | システムトレイ UI の表示言語（環境変数 `ANNEX_LANG` でも指定可） |
 | `--no-input` | 無効 | iPad からのタッチ/マウス入力転送を無効化 |
 | `--tray` | 無効 | コンソールウィンドウを非表示にしてシステムトレイ常駐で起動（ログはファイル出力） |
 
@@ -109,6 +284,7 @@ Remove-NetFirewallRule -DisplayName "Annex Display Host (TCP)", "Annex Display H
 4. iPad Air 11-inch (M4) を Mac に接続してビルド・実行（Cmd+R）します。
 5. 初回起動時は、iPad の **ローカルネットワークアクセス許可** を「許可」してください。
 6. **Wi-Fi 接続を使う場合**: Windows 側のシステムトレイメニューで **「Wi-Fi 接続を許可 (LAN / PIN 認証)」** を ON にし（または `--mode both` / `--mode wifi` で起動）、表示された PIN を iPad アプリの **「Wi-Fi 接続用 PIN」** 欄に入力してからホストを選択して接続します（USB-C 有線接続では PIN 不要）。
+7. **表示言語の切り替え**: 画面右上のツールバー（または接続中の HUD 内）にある **EN | 日本語** ボタンからいつでも英語・日本語を切り替えられます（設定は自動保存。初回起動時は iPad のシステム言語に従います）。
 
 > **ヒント**: `AnnexCore` の単体テストは Mac 上で直接実行できます。
 > ```bash
@@ -131,6 +307,7 @@ Remove-NetFirewallRule -DisplayName "Annex Display Host (TCP)", "Annex Display H
 - 現在の解像度・FPS・RTT（往復遅延 ms）
 - キーフレーム再要求（映像乱れ時）
 - タッチ入力の ON/OFF 切替
+- 表示言語の切替（`EN` / `日本語`）
 - 切断
 
 ---

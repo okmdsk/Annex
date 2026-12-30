@@ -7,11 +7,37 @@ enum TransportKind: String, Equatable {
     case wifi = "Wi-Fi"
 }
 
+enum ConnectionError: Equatable {
+    case emptyHostAddress
+    case connectionFailed(detail: String)
+    case protocolError
+    case invalidAuthChallenge
+    case pinRequired
+    case pinAuthFailed
+
+    func localizedMessage(using strings: AppStrings) -> String {
+        switch self {
+        case .emptyHostAddress:
+            return strings.errorEmptyHostAddress
+        case .connectionFailed(let detail):
+            return strings.errorConnectionFailed(detail)
+        case .protocolError:
+            return strings.errorProtocolError
+        case .invalidAuthChallenge:
+            return strings.errorInvalidAuthChallenge
+        case .pinRequired:
+            return strings.errorPinRequired
+        case .pinAuthFailed:
+            return strings.errorPinAuthFailed
+        }
+    }
+}
+
 enum ConnectionPhase: Equatable {
     case idle
     case connecting(target: String)
     case connected(transport: TransportKind, hostLabel: String)
-    case failed(message: String)
+    case failed(ConnectionError)
 }
 
 struct DiscoveredHost: Identifiable, Equatable, Hashable {
@@ -34,6 +60,15 @@ final class ConnectionState: ObservableObject {
     @Published var wifiPin: String = ""
     @Published var touchInputEnabled: Bool = true
     @Published var isUSBListenerReady: Bool = false
+    @Published var language: AppLanguage = AppLanguage.load() {
+        didSet {
+            language.save()
+        }
+    }
+
+    var strings: AppStrings {
+        AppStrings(language: language)
+    }
 
     // Telemetry
     @Published var rttMs: Double = 0
@@ -75,7 +110,7 @@ final class ConnectionState: ObservableObject {
     func connectToWiFi(address: String, port: UInt16, label: String? = nil) {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            phase = .failed(message: "ホストのIPアドレスを入力してください。")
+            phase = .failed(.emptyHostAddress)
             return
         }
         let pin = wifiPin.trimmingCharacters(in: .whitespacesAndNewlines)

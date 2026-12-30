@@ -2,6 +2,7 @@ mod auth;
 mod capture;
 mod discovery;
 mod encoder;
+mod i18n;
 mod input;
 mod protocol;
 mod session;
@@ -25,6 +26,21 @@ enum TransportMode {
     Both,
     Usb,
     Wifi,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum LangArg {
+    En,
+    Ja,
+}
+
+impl From<LangArg> for i18n::Language {
+    fn from(arg: LangArg) -> Self {
+        match arg {
+            LangArg::En => i18n::Language::En,
+            LangArg::Ja => i18n::Language::Ja,
+        }
+    }
 }
 
 #[derive(Debug, Parser)]
@@ -68,6 +84,10 @@ struct Cli {
     /// Run silently in the Windows system tray (hide console window, log to file)
     #[arg(long)]
     tray: bool,
+
+    /// UI language for the system tray: en or ja (defaults to saved preference or OS language; also supports ANNEX_LANG)
+    #[arg(long, value_enum)]
+    lang: Option<LangArg>,
 }
 
 fn hostname() -> String {
@@ -135,6 +155,12 @@ fn main() -> Result<()> {
     }
     let log_path = init_logging(cli.tray);
 
+    let initial_lang = i18n::resolve_initial_language(
+        cli.lang.map(Into::into),
+        std::env::var("ANNEX_LANG").ok().as_deref(),
+    );
+    i18n::set_language(initial_lang);
+
     let monitors = enumerate_monitors()?;
 
     if cli.list_monitors {
@@ -194,7 +220,7 @@ fn main() -> Result<()> {
 
     // Always expose the Windows system tray GUI so users can toggle Wi-Fi and copy/regenerate PIN.
     let tray_handle = tray::spawn_tray(Arc::clone(&shutdown), log_path, Arc::clone(&wifi));
-    tray::update_status(&tray::idle_status_text(&wifi));
+    tray::set_idle();
 
     // Optional USB-C (usbmuxd) auto-connect watcher
     if matches!(cli.mode, TransportMode::Both | TransportMode::Usb) {
@@ -259,7 +285,7 @@ fn main() -> Result<()> {
         };
 
         active_session.store(true, Ordering::Release);
-        tray::update_status(&format!("Annex Display Host — {label} 接続中"));
+        tray::set_connected(label);
         let opts = SessionOptions {
             monitor: monitor.clone(),
             fps: cli.fps,
@@ -272,7 +298,7 @@ fn main() -> Result<()> {
             warn!("[{label}] session ended with error: {err:#}");
         }
         active_session.store(false, Ordering::Release);
-        tray::update_status(&tray::idle_status_text(&wifi));
+        tray::set_idle();
         if !monitor.is_primary {
             if let Ok(current_monitors) = enumerate_monitors() {
                 if let Some(m) = current_monitors

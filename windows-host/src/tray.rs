@@ -2,6 +2,7 @@
 
 #[cfg(windows)]
 mod platform {
+    use crate::i18n::{self, Language};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
@@ -19,9 +20,10 @@ mod platform {
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
         DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
         PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow,
-        TrackPopupMenu, TranslateMessage, HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
-        MF_STRING, MF_UNCHECKED, MSG, SW_HIDE, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-        WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER, WNDCLASSW,
+        TrackPopupMenu, TranslateMessage, HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_POPUP,
+        MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SW_HIDE, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
+        TPM_LEFTALIGN, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER,
+        WNDCLASSW,
     };
 
     const WM_TRAYICON: u32 = WM_USER + 1;
@@ -33,22 +35,39 @@ mod platform {
     const ID_TOGGLE_WIFI: usize = 1010;
     const ID_COPY_PIN: usize = 1011;
     const ID_REGEN_PIN: usize = 1012;
+    const ID_LANG_EN: usize = 1020;
+    const ID_LANG_JA: usize = 1021;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum TrayStatus {
+        Idle,
+        Connected(String),
+    }
 
     struct TrayState {
         shutdown: Arc<AtomicBool>,
         log_path: PathBuf,
         wifi: Arc<crate::wifi::WifiController>,
-        status_text: Mutex<String>,
+        status: Mutex<TrayStatus>,
         hwnd: Mutex<isize>,
     }
 
     static TRAY_STATE: OnceLock<Arc<TrayState>> = OnceLock::new();
 
-    pub fn idle_status_text(wifi: &crate::wifi::WifiController) -> String {
-        if let Some(pin) = wifi.current_pin() {
-            format!("Annex Display Host — 待機中 (Wi-Fi PIN: {pin})")
-        } else {
-            "Annex Display Host — 待機中 (USB-C)".to_string()
+    fn format_status(
+        status: &TrayStatus,
+        wifi: &crate::wifi::WifiController,
+        lang: Language,
+    ) -> String {
+        match status {
+            TrayStatus::Idle => {
+                if let Some(pin) = wifi.current_pin() {
+                    i18n::status_idle_wifi(lang, &pin)
+                } else {
+                    i18n::status_idle_usb(lang)
+                }
+            }
+            TrayStatus::Connected(transport) => i18n::status_connected(lang, transport),
         }
     }
 
@@ -61,11 +80,8 @@ mod platform {
         }
     }
 
-    pub fn update_status(text: &str) {
+    pub fn refresh_status() {
         if let Some(state) = TRAY_STATE.get() {
-            if let Ok(mut s) = state.status_text.lock() {
-                *s = text.to_string();
-            }
             if let Ok(raw_hwnd) = state.hwnd.lock() {
                 if *raw_hwnd != 0 {
                     unsafe {
@@ -78,6 +94,24 @@ mod platform {
                     }
                 }
             }
+        }
+    }
+
+    pub fn set_idle() {
+        if let Some(state) = TRAY_STATE.get() {
+            if let Ok(mut s) = state.status.lock() {
+                *s = TrayStatus::Idle;
+            }
+            refresh_status();
+        }
+    }
+
+    pub fn set_connected(transport: &str) {
+        if let Some(state) = TRAY_STATE.get() {
+            if let Ok(mut s) = state.status.lock() {
+                *s = TrayStatus::Connected(transport.to_string());
+            }
+            refresh_status();
         }
     }
 
@@ -103,12 +137,11 @@ mod platform {
         log_path: PathBuf,
         wifi: Arc<crate::wifi::WifiController>,
     ) -> thread::JoinHandle<()> {
-        let initial_status = idle_status_text(&wifi);
         let state = Arc::new(TrayState {
             shutdown,
             log_path,
             wifi,
-            status_text: Mutex::new(initial_status),
+            status: Mutex::new(TrayStatus::Idle),
             hwnd: Mutex::new(0),
         });
         let _ = TRAY_STATE.set(Arc::clone(&state));
@@ -329,17 +362,23 @@ mod platform {
             hIcon: icon,
             ..Default::default()
         };
-        set_tip(&mut nid, "Annex Display Host — 待機中");
+        let initial_tip = format_status(&TrayStatus::Idle, &state.wifi, i18n::current_language());
+        set_tip(&mut nid, &initial_tip);
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_UPDATE_STATUS {
-                if let Ok(text) = state.status_text.lock() {
-                    set_tip(&mut nid, &text);
-                    nid.uFlags = NIF_TIP;
-                    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-                }
+                let status = state
+                    .status
+                    .lock()
+                    .ok()
+                    .map(|s| s.clone())
+                    .unwrap_or(TrayStatus::Idle);
+                let tip = format_status(&status, &state.wifi, i18n::current_language());
+                set_tip(&mut nid, &tip);
+                nid.uFlags = NIF_TIP;
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -411,25 +450,33 @@ mod platform {
             return;
         };
 
+        let lang = i18n::current_language();
         let (status, wifi_on, wifi_pin) = match TRAY_STATE.get() {
-            Some(s) => (
-                s.status_text
+            Some(s) => {
+                let current_status = s
+                    .status
                     .lock()
                     .ok()
                     .map(|t| t.clone())
-                    .unwrap_or_else(|| "Annex Display Host".to_string()),
-                s.wifi.is_enabled(),
-                s.wifi.current_pin(),
-            ),
+                    .unwrap_or(TrayStatus::Idle);
+                (
+                    format_status(&current_status, &s.wifi, lang),
+                    s.wifi.is_enabled(),
+                    s.wifi.current_pin(),
+                )
+            }
             None => ("Annex Display Host".to_string(), false, None),
         };
 
         let status_w = to_wide(&status);
-        let toggle_wifi_w = to_wide("Wi-Fi 接続を許可 (LAN / PIN 認証)");
-        let rescue_w = to_wide("ウィンドウをメイン画面に戻す (Move Windows to Main)");
-        let log_w = to_wide("ログを開く (Open Log)");
-        let disp_w = to_wide("ディスプレイ設定を開く (Display Settings)");
-        let exit_w = to_wide("終了 (Exit)");
+        let toggle_wifi_w = to_wide(i18n::menu_toggle_wifi(lang));
+        let rescue_w = to_wide(i18n::menu_rescue_windows(lang));
+        let log_w = to_wide(i18n::menu_open_log(lang));
+        let disp_w = to_wide(i18n::menu_display_settings(lang));
+        let lang_w = to_wide(i18n::menu_language());
+        let lang_en_w = to_wide(i18n::menu_lang_en());
+        let lang_ja_w = to_wide(i18n::menu_lang_ja());
+        let exit_w = to_wide(i18n::menu_exit(lang));
 
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_w.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -443,8 +490,8 @@ mod platform {
         );
         if wifi_on {
             if let Some(pin) = wifi_pin {
-                let copy_w = to_wide(&format!("Wi-Fi PIN: {pin} (クリックでコピー)"));
-                let regen_w = to_wide("Wi-Fi PIN を再生成 (New PIN)");
+                let copy_w = to_wide(&i18n::menu_copy_pin(lang, &pin));
+                let regen_w = to_wide(i18n::menu_regen_pin(lang));
                 let _ = AppendMenuW(menu, MF_STRING, ID_COPY_PIN, PCWSTR(copy_w.as_ptr()));
                 let _ = AppendMenuW(menu, MF_STRING, ID_REGEN_PIN, PCWSTR(regen_w.as_ptr()));
             }
@@ -464,6 +511,19 @@ mod platform {
             PCWSTR(disp_w.as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        if let Ok(lang_menu) = CreatePopupMenu() {
+            let en_flags = MF_STRING | if lang == Language::En { MF_CHECKED } else { MF_UNCHECKED };
+            let ja_flags = MF_STRING | if lang == Language::Ja { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(lang_menu, en_flags, ID_LANG_EN, PCWSTR(lang_en_w.as_ptr()));
+            let _ = AppendMenuW(lang_menu, ja_flags, ID_LANG_JA, PCWSTR(lang_ja_w.as_ptr()));
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                lang_menu.0 as usize,
+                PCWSTR(lang_w.as_ptr()),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
         let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, PCWSTR(exit_w.as_ptr()));
 
         let mut pt = POINT::default();
@@ -514,7 +574,7 @@ mod platform {
                     ID_TOGGLE_WIFI => {
                         if let Some(state) = TRAY_STATE.get() {
                             match state.wifi.toggle() {
-                                Ok(_) => update_status(&idle_status_text(&state.wifi)),
+                                Ok(_) => refresh_status(),
                                 Err(err) => {
                                     tracing::warn!("failed to toggle Wi-Fi mode: {err:#}");
                                 }
@@ -533,13 +593,26 @@ mod platform {
                     ID_REGEN_PIN => {
                         if let Some(state) = TRAY_STATE.get() {
                             match state.wifi.regenerate_pin() {
-                                Ok(Some(_)) => update_status(&idle_status_text(&state.wifi)),
+                                Ok(Some(_)) => refresh_status(),
                                 Ok(None) => {}
                                 Err(err) => {
                                     tracing::warn!("failed to regenerate Wi-Fi PIN: {err:#}");
                                 }
                             }
                         }
+                    }
+                    ID_LANG_EN | ID_LANG_JA => {
+                        let new_lang = if cmd_id == ID_LANG_JA {
+                            Language::Ja
+                        } else {
+                            Language::En
+                        };
+                        i18n::set_language(new_lang);
+                        if let Err(err) = i18n::save_language(new_lang) {
+                            tracing::warn!("failed to persist language preference: {err}");
+                        }
+                        tracing::info!("UI language switched to {}", new_lang.code());
+                        refresh_status();
                     }
                     ID_RESCUE_WINDOWS => {
                         if let Ok(monitors) = crate::capture::enumerate_monitors() {
@@ -587,15 +660,9 @@ mod platform {
     use std::thread;
 
     pub fn hide_console_window() {}
-    pub fn update_status(_text: &str) {}
+    pub fn set_idle() {}
+    pub fn set_connected(_transport: &str) {}
     pub fn shutdown_tray() {}
-    pub fn idle_status_text(wifi: &crate::wifi::WifiController) -> String {
-        if let Some(pin) = wifi.current_pin() {
-            format!("Annex Display Host — 待機中 (Wi-Fi PIN: {pin})")
-        } else {
-            "Annex Display Host — 待機中 (USB-C)".to_string()
-        }
-    }
     pub fn spawn_tray(
         _shutdown: Arc<AtomicBool>,
         _log_path: PathBuf,
@@ -605,4 +672,4 @@ mod platform {
     }
 }
 
-pub use platform::{hide_console_window, idle_status_text, shutdown_tray, spawn_tray, update_status};
+pub use platform::{hide_console_window, set_connected, set_idle, shutdown_tray, spawn_tray};

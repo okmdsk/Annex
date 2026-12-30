@@ -23,7 +23,7 @@
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>同じ Wi-Fi ネットワーク上の Windows 11 PC を検出し、拡張ディスプレイ映像を受信するためにローカルネットワークを使用します。</string>
+    <string>Uses the local network to discover Windows 11 PCs on the same Wi-Fi and receive the extended display stream. / 同じ Wi-Fi ネットワーク上の Windows 11 PC を検出し、拡張ディスプレイ映像を受信するためにローカルネットワークを使用します。</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

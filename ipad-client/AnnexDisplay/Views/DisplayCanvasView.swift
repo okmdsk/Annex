@@ -36,12 +36,13 @@ struct DisplayCanvasView: View {
     }
 
     private var floatingHUD: some View {
-        HStack(spacing: 10) {
+        let s = state.strings
+        return HStack(spacing: 10) {
             if hudExpanded {
                 HStack(spacing: 12) {
                     // Transport badge
                     Label(
-                        state.activeTransport?.rawValue ?? "接続中",
+                        state.activeTransport?.rawValue ?? s.hudConnectedFallback,
                         systemImage: state.activeTransport == .usb ? "cable.connector" : "wifi"
                     )
                     .font(.caption.weight(.semibold))
@@ -73,7 +74,7 @@ struct DisplayCanvasView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .help("キーフレームを再要求")
+                    .help(s.hudRequestKeyframe)
 
                     // Toggle touch input
                     Button {
@@ -82,7 +83,19 @@ struct DisplayCanvasView: View {
                         Image(systemName: state.touchInputEnabled ? "hand.tap.fill" : "hand.raised.slash")
                             .foregroundStyle(state.touchInputEnabled ? .white : .secondary)
                     }
-                    .help("タッチ入力の切替")
+                    .help(s.hudToggleTouchInput)
+
+                    // Toggle language
+                    Button {
+                        state.language = state.language.toggled
+                    } label: {
+                        Text(state.language.shortLabel)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.14), in: Capsule())
+                    }
+                    .help(s.hudToggleLanguage)
 
                     // Disconnect
                     Button(role: .destructive) {
@@ -91,7 +104,7 @@ struct DisplayCanvasView: View {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.red)
                     }
-                    .help("切断")
+                    .help(s.hudDisconnect)
                 }
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }

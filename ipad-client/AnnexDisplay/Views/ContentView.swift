@@ -17,7 +17,8 @@ struct ContentView: View {
     }
 
     private var lobbyView: some View {
-        NavigationStack {
+        let s = state.strings
+        return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     headerCard
@@ -30,7 +31,7 @@ struct ContentView: View {
                     if case .connecting(let target) = state.phase {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("\(target) に接続中…")
+                            Text(s.connectingTo(target))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -38,8 +39,8 @@ struct ContentView: View {
                         .padding(.top, 4)
                     }
 
-                    if case .failed(let message) = state.phase {
-                        Label(message, systemImage: "exclamationmark.triangle.fill")
+                    if case .failed(let error) = state.phase {
+                        Label(error.localizedMessage(using: s), systemImage: "exclamationmark.triangle.fill")
                             .font(.subheadline)
                             .foregroundStyle(.orange)
                             .padding()
@@ -54,21 +55,46 @@ struct ContentView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Annex")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    languageSwitcher
                     Text(appVersion.displayString)
                         .font(.caption.monospaced().weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Color.secondary.opacity(0.16), in: Capsule())
-                        .accessibilityLabel("アプリバージョン \(appVersion.displayString)")
+                        .accessibilityLabel(s.appVersionAccessibility(appVersion.displayString))
                 }
             }
         }
     }
 
+    private var languageSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(AppLanguage.allCases) { lang in
+                let selected = (state.language == lang)
+                Button {
+                    state.language = lang
+                } label: {
+                    Text(lang.shortLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(selected ? Color.blue.opacity(0.28) : Color.clear, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(Color.secondary.opacity(0.16), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(state.strings.languagePickerAccessibility)
+    }
+
     private var headerCard: some View {
-        HStack(spacing: 16) {
+        let s = state.strings
+        return HStack(spacing: 16) {
             Image(systemName: "rectangle.on.rectangle.angled")
                 .font(.system(size: 38))
                 .foregroundStyle(.blue)
@@ -76,9 +102,9 @@ struct ContentView: View {
                 .background(Color.blue.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Windows 11 拡張ディスプレイ")
+                Text(s.headerTitle)
                     .font(.title2.weight(.bold))
-                Text("iPad Air 11-inch (M4) • 2360×1640 @ 60Hz • 超低遅延 VideoToolbox + Metal")
+                Text(s.headerSubtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -86,15 +112,16 @@ struct ContentView: View {
     }
 
     private var usbStatusBanner: some View {
-        HStack(spacing: 14) {
+        let s = state.strings
+        return HStack(spacing: 14) {
             Image(systemName: "cable.connector")
                 .font(.title2)
                 .foregroundStyle(state.isUSBListenerReady ? .green : .secondary)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(state.isUSBListenerReady ? "USB-C 有線待機中 (最速モード)" : "USB-C 待機ポートを初期化中…")
+                Text(state.isUSBListenerReady ? s.usbReadyTitle : s.usbInitializingTitle)
                     .font(.headline)
-                Text("USB-C ケーブルで Windows PC に接続し、ホストアプリを起動すると自動で画面拡張が始まります。")
+                Text(s.usbBannerDescription)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -117,8 +144,9 @@ struct ContentView: View {
     }
 
     private var profilePickerSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("希望解像度プロファイル")
+        let s = state.strings
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(s.profileSectionTitle)
                 .font(.headline)
 
             HStack(spacing: 12) {
@@ -128,10 +156,10 @@ struct ContentView: View {
                         state.selectedProfile = profile
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(profile.title)
+                            Text(profile.localizedTitle(for: state.language))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
-                            Text(profile.subtitle)
+                            Text(profile.localizedSubtitle(for: state.language))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.leading)
@@ -154,20 +182,21 @@ struct ContentView: View {
     }
 
     private var wifiPinSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Wi-Fi 接続用 PIN")
+        let s = state.strings
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(s.wifiPinSectionTitle)
                 .font(.headline)
 
-            Text("Wi-Fi 接続時のみ必要（USB-C では不要）。Windows ホスト起動時に表示される PIN を入力してください。")
+            Text(s.wifiPinDescription)
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 10) {
                 Group {
                     if showWiFiPin {
-                        TextField("例: 123456", text: $state.wifiPin)
+                        TextField(s.wifiPinPlaceholder, text: $state.wifiPin)
                     } else {
-                        SecureField("例: 123456", text: $state.wifiPin)
+                        SecureField(s.wifiPinPlaceholder, text: $state.wifiPin)
                     }
                 }
                 .font(.body.monospaced())
@@ -183,15 +212,16 @@ struct ContentView: View {
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.bordered)
-                .accessibilityLabel(showWiFiPin ? "PIN を隠す" : "PIN を表示")
+                .accessibilityLabel(showWiFiPin ? s.hidePinAccessibility : s.showPinAccessibility)
             }
         }
     }
 
     private var discoveredHostsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let s = state.strings
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("同じ Wi-Fi 上の Windows PC")
+                Text(s.discoveredHostsTitle)
                     .font(.headline)
                 Spacer()
                 ProgressView()
@@ -202,7 +232,7 @@ struct ContentView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "wifi")
                         .foregroundStyle(.secondary)
-                    Text("ホストを検索中…（Windows 側で annex-host.exe を起動してください）")
+                    Text(s.searchingHosts)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -228,7 +258,7 @@ struct ContentView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Text("接続")
+                                Text(s.connectButton)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.blue)
                             }
@@ -243,12 +273,13 @@ struct ContentView: View {
     }
 
     private var manualConnectSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("手動接続 (IP アドレス指定)")
+        let s = state.strings
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(s.manualConnectTitle)
                 .font(.headline)
 
             HStack(spacing: 10) {
-                TextField("例: 192.168.1.25", text: $state.manualAddress)
+                TextField(s.manualAddressPlaceholder, text: $state.manualAddress)
                     .textFieldStyle(.roundedBorder)
                     .keyboardType(.decimalPad)
                     .autocorrectionDisabled()
@@ -262,7 +293,7 @@ struct ContentView: View {
                 Button {
                     state.connectManual()
                 } label: {
-                    Text("接続")
+                    Text(s.connectButton)
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 18)
                         .padding(.vertical, 8)

@@ -32,6 +32,44 @@ public struct DisplayProfile: Sendable, Equatable, Identifiable, Hashable {
         "\(width)×\(height) @ \(fps)Hz"
     }
 
+    public func localizedTitle(for language: AppLanguage) -> String {
+        switch (id, language) {
+        case ("ipad-air-11-native", .english):
+            return "Native (2360×1640)"
+        case ("ipad-air-11-native", .japanese):
+            return "ネイティブ (2360×1640)"
+        case ("ipad-air-11-balanced", .english):
+            return "Balanced (1770×1230)"
+        case ("ipad-air-11-balanced", .japanese):
+            return "バランス (1770×1230)"
+        case ("ipad-air-11-crisp2x", .english):
+            return "Crisp 2x (1180×820)"
+        case ("ipad-air-11-crisp2x", .japanese):
+            return "くっきり 2x (1180×820)"
+        default:
+            return title
+        }
+    }
+
+    public func localizedSubtitle(for language: AppLanguage) -> String {
+        switch (id, language) {
+        case ("ipad-air-11-native", .english):
+            return "Liquid Retina 264ppi • Sharpest"
+        case ("ipad-air-11-native", .japanese):
+            return "Liquid Retina 264ppi・最も精細"
+        case ("ipad-air-11-balanced", .english):
+            return "1.5x • Balanced bandwidth & text size"
+        case ("ipad-air-11-balanced", .japanese):
+            return "1.5x・帯域と文字サイズの均衡"
+        case ("ipad-air-11-crisp2x", .english):
+            return "1x integer scale • Lowest bandwidth"
+        case ("ipad-air-11-crisp2x", .japanese):
+            return "論理 1x 整数スケール・低帯域/最軽量"
+        default:
+            return subtitle
+        }
+    }
+
     /// Presets optimized for iPad Air 11-inch (M4) Liquid Retina (2360×1640, 264 ppi, 60Hz).
     public static let native = DisplayProfile(
         id: "ipad-air-11-native",

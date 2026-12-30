@@ -183,7 +183,7 @@ final class StreamClient {
                 self.teardownActiveConnection()
                 Task { @MainActor in
                     self.state?.streamConfig = nil
-                    self.state?.phase = .failed(message: "接続に失敗しました: \(error.localizedDescription)")
+                    self.state?.phase = .failed(.connectionFailed(detail: error.localizedDescription))
                 }
             case .cancelled:
                 break
@@ -268,7 +268,7 @@ final class StreamClient {
                     self.teardownActiveConnection()
                     Task { @MainActor in
                         self.state?.streamConfig = nil
-                        self.state?.phase = .failed(message: "プロトコルエラーで切断しました。")
+                        self.state?.phase = .failed(.protocolError)
                     }
                     return
                 }
@@ -294,7 +294,7 @@ final class StreamClient {
                 teardownActiveConnection()
                 Task { @MainActor in
                     self.state?.streamConfig = nil
-                    self.state?.phase = .failed(message: "認証チャレンジの形式が不正です。")
+                    self.state?.phase = .failed(.invalidAuthChallenge)
                 }
                 return
             }
@@ -302,7 +302,7 @@ final class StreamClient {
                 teardownActiveConnection()
                 Task { @MainActor in
                     self.state?.streamConfig = nil
-                    self.state?.phase = .failed(message: "ホストが Wi-Fi PIN 認証を要求しています。Windows ホストに表示された PIN を入力してから再接続してください。")
+                    self.state?.phase = .failed(.pinRequired)
                 }
                 return
             }
@@ -316,7 +316,7 @@ final class StreamClient {
                 teardownActiveConnection()
                 Task { @MainActor in
                     self.state?.streamConfig = nil
-                    self.state?.phase = .failed(message: "PIN 認証に失敗しました。Windows ホストに表示されている PIN を確認してください。")
+                    self.state?.phase = .failed(.pinAuthFailed)
                 }
                 return
             }

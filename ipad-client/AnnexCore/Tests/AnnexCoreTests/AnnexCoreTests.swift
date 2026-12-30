@@ -208,4 +208,60 @@ struct AnnexCoreTests {
         let hex = digest.map { String(format: "%02x", $0) }.joined()
         #expect(hex == "73d2e720d2df43ec5be5113e81ef56ae4759cf6b8bc4048e814fe9f9b7a7e55e")
     }
+
+    @Test("AppLanguage resolves stored override and system fallback")
+    func appLanguageResolutionAndPersistence() {
+        #expect(AppLanguage.resolveInitial(storedRawValue: "ja", preferredLanguages: ["en-US"]) == .japanese)
+        #expect(AppLanguage.resolveInitial(storedRawValue: "en", preferredLanguages: ["ja-JP"]) == .english)
+        #expect(AppLanguage.resolveInitial(storedRawValue: nil, preferredLanguages: ["ja-JP", "en-US"]) == .japanese)
+        #expect(AppLanguage.resolveInitial(storedRawValue: nil, preferredLanguages: ["ja"]) == .japanese)
+        #expect(AppLanguage.resolveInitial(storedRawValue: nil, preferredLanguages: ["en-US"]) == .english)
+        #expect(AppLanguage.resolveInitial(storedRawValue: nil, preferredLanguages: []) == .english)
+        #expect(AppLanguage.resolveInitial(storedRawValue: "invalid", preferredLanguages: ["ja-JP"]) == .japanese)
+
+        #expect(AppLanguage.english.toggled == .japanese)
+        #expect(AppLanguage.japanese.toggled == .english)
+
+        let suiteName = "com.annex.display.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(AppLanguage.load(from: defaults, preferredLanguages: ["en-US"]) == .english)
+        AppLanguage.japanese.save(to: defaults)
+        #expect(AppLanguage.load(from: defaults, preferredLanguages: ["en-US"]) == .japanese)
+        AppLanguage.english.save(to: defaults)
+        #expect(AppLanguage.load(from: defaults, preferredLanguages: ["ja-JP"]) == .english)
+    }
+
+    @Test("DisplayProfile and AppStrings localize EN and JA")
+    func displayProfileAndAppStringsLocalization() {
+        for profile in DisplayProfile.presets {
+            let enTitle = profile.localizedTitle(for: .english)
+            let jaTitle = profile.localizedTitle(for: .japanese)
+            let enSub = profile.localizedSubtitle(for: .english)
+            let jaSub = profile.localizedSubtitle(for: .japanese)
+            #expect(!enTitle.isEmpty && !jaTitle.isEmpty)
+            #expect(!enSub.isEmpty && !jaSub.isEmpty)
+            #expect(enTitle != jaTitle)
+            #expect(enSub != jaSub)
+        }
+
+        let custom = DisplayProfile(id: "custom-profile", title: "Custom", subtitle: "User", width: 1920, height: 1200)
+        #expect(custom.localizedTitle(for: .english) == "Custom")
+        #expect(custom.localizedTitle(for: .japanese) == "Custom")
+        #expect(custom.localizedSubtitle(for: .english) == "User")
+        #expect(custom.localizedSubtitle(for: .japanese) == "User")
+
+        let en = AppStrings(language: .english)
+        let ja = AppStrings(language: .japanese)
+        #expect(en.connectingTo("PC-1") == "Connecting to PC-1…")
+        #expect(ja.connectingTo("PC-1") == "PC-1 に接続中…")
+        #expect(en.errorConnectionFailed("timeout").contains("timeout"))
+        #expect(ja.errorConnectionFailed("timeout").contains("timeout"))
+        #expect(en.appVersionAccessibility("v0.1.1 (2)").contains("v0.1.1 (2)"))
+        #expect(ja.appVersionAccessibility("v0.1.1 (2)").contains("v0.1.1 (2)"))
+        #expect(en.headerTitle != ja.headerTitle)
+        #expect(en.hudDisconnect != ja.hudDisconnect)
+        #expect(en.hudToggleLanguage != ja.hudToggleLanguage)
+    }
 }

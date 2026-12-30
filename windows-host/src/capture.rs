@@ -123,7 +123,7 @@ mod platform {
     use anyhow::{bail, Context, Result};
     use tracing::{info, warn};
     use windows::core::{Interface, PCWSTR};
-    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Foundation::{BOOL, HMODULE, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
     use windows::Win32::Graphics::Direct3D11::{
         D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
@@ -138,8 +138,14 @@ mod platform {
         DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
     };
     use windows::Win32::Graphics::Gdi::{
-        ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_UPDATEREGISTRY, DEVMODEW,
-        DISP_CHANGE_SUCCESSFUL, ENUM_DISPLAY_SETTINGS_MODE,
+        ChangeDisplaySettingsExW, EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint,
+        CDS_UPDATEREGISTRY, DEVMODEW, DISP_CHANGE_SUCCESSFUL, ENUM_DISPLAY_SETTINGS_MODE,
+        MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowPlacement, GetWindowRect, IsWindowVisible,
+        SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE,
+        SW_SHOWMAXIMIZED, WINDOWPLACEMENT,
     };
 
     /// Attempts to change the Windows display resolution of `device_name` (e.g. `\\.\DISPLAY5`)
@@ -208,6 +214,132 @@ mod platform {
                 );
                 false
             }
+        }
+    }
+
+    /// Moves all visible top-level windows currently located on `virtual_rect`
+    /// back onto the primary monitor's work area so they are never stranded off-screen
+    /// when the iPad disconnects.
+    pub fn rescue_windows_to_primary(virtual_rect: crate::input::MonitorRect) -> usize {
+        struct RescueCtx {
+            vrect: crate::input::MonitorRect,
+            work: RECT,
+            moved: usize,
+        }
+
+        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam.0 as *mut RescueCtx);
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+
+            let mut class_buf = [0u16; 64];
+            let class_len = GetClassNameW(hwnd, &mut class_buf) as usize;
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len]);
+            if matches!(
+                class_name.as_str(),
+                "Shell_TrayWnd"
+                    | "Shell_SecondaryTrayWnd"
+                    | "Progman"
+                    | "WorkerW"
+                    | "Windows.UI.Core.CoreWindow"
+            ) {
+                return BOOL(1);
+            }
+
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_err() {
+                return BOOL(1);
+            }
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            if w <= 0 || h <= 0 {
+                return BOOL(1);
+            }
+
+            let cx = rect.left + w / 2;
+            let cy = rect.top + h / 2;
+            let on_virtual = cx >= ctx.vrect.left
+                && cx < ctx.vrect.right
+                && cy >= ctx.vrect.top
+                && cy < ctx.vrect.bottom;
+            if !on_virtual {
+                return BOOL(1);
+            }
+
+            let work_w = (ctx.work.right - ctx.work.left).max(320);
+            let work_h = (ctx.work.bottom - ctx.work.top).max(240);
+
+            let mut wp = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            let is_maximized = GetWindowPlacement(hwnd, &mut wp).is_ok()
+                && wp.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+
+            if is_maximized {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    ctx.work.left + 40,
+                    ctx.work.top + 40,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+            } else {
+                let new_w = w.min(work_w);
+                let new_h = h.min(work_h);
+                let rel_x = ((rect.left - ctx.vrect.left) as f64 / ctx.vrect.width() as f64)
+                    .clamp(0.0, 0.85);
+                let rel_y = ((rect.top - ctx.vrect.top) as f64 / ctx.vrect.height() as f64)
+                    .clamp(0.0, 0.85);
+                let max_x = (ctx.work.right - new_w).max(ctx.work.left);
+                let max_y = (ctx.work.bottom - new_h).max(ctx.work.top);
+                let new_x = (ctx.work.left + (rel_x * work_w as f64) as i32)
+                    .clamp(ctx.work.left, max_x);
+                let new_y = (ctx.work.top + (rel_y * work_h as f64) as i32)
+                    .clamp(ctx.work.top, max_y);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    new_x,
+                    new_y,
+                    new_w,
+                    new_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+
+            ctx.moved += 1;
+            BOOL(1)
+        }
+
+        unsafe {
+            let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return 0;
+            }
+
+            let mut ctx = RescueCtx {
+                vrect: virtual_rect,
+                work: mi.rcWork,
+                moved: 0,
+            };
+            let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut RescueCtx as isize));
+            if ctx.moved > 0 {
+                info!(
+                    "moved {} window(s) from virtual display back to primary monitor",
+                    ctx.moved
+                );
+            }
+            ctx.moved
         }
     }
 
@@ -693,6 +825,10 @@ mod platform {
         false
     }
 
+    pub fn rescue_windows_to_primary(_virtual_rect: crate::input::MonitorRect) -> usize {
+        0
+    }
+
     pub struct DesktopCapturer;
 
     impl DesktopCapturer {
@@ -714,7 +850,9 @@ mod platform {
     }
 }
 
-pub use platform::{enumerate_monitors, set_monitor_resolution, DesktopCapturer};
+pub use platform::{
+    enumerate_monitors, rescue_windows_to_primary, set_monitor_resolution, DesktopCapturer,
+};
 
 #[cfg(test)]
 mod tests {

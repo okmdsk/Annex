@@ -28,6 +28,7 @@ mod platform {
     const WM_UPDATE_STATUS: u32 = WM_USER + 2;
     const ID_OPEN_LOG: usize = 1001;
     const ID_DISPLAY_SETTINGS: usize = 1002;
+    const ID_RESCUE_WINDOWS: usize = 1004;
     const ID_EXIT: usize = 1003;
 
     struct TrayState {
@@ -330,12 +331,19 @@ mod platform {
             .unwrap_or_else(|| "Miller Display Host".to_string());
 
         let status_w = to_wide(&status);
+        let rescue_w = to_wide("ウィンドウをメイン画面に戻す (Move Windows to Main)");
         let log_w = to_wide("ログを開く (Open Log)");
         let disp_w = to_wide("ディスプレイ設定を開く (Display Settings)");
         let exit_w = to_wide("終了 (Exit)");
 
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_w.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_RESCUE_WINDOWS,
+            PCWSTR(rescue_w.as_ptr()),
+        );
         let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_LOG, PCWSTR(log_w.as_ptr()));
         let _ = AppendMenuW(
             menu,
@@ -391,6 +399,13 @@ mod platform {
             WM_COMMAND => {
                 let cmd_id = wparam.0 & 0xFFFF;
                 match cmd_id {
+                    ID_RESCUE_WINDOWS => {
+                        if let Ok(monitors) = crate::capture::enumerate_monitors() {
+                            for m in monitors.into_iter().filter(|m| !m.is_primary) {
+                                crate::capture::rescue_windows_to_primary(m.rect());
+                            }
+                        }
+                    }
                     ID_OPEN_LOG => {
                         if let Some(state) = TRAY_STATE.get() {
                             shell_open(&state.log_path.to_string_lossy());

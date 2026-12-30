@@ -8,7 +8,7 @@ mod tray;
 mod usbmux;
 
 use anyhow::{bail, Result};
-use capture::{enumerate_monitors, select_best_monitor, MonitorInfo};
+use capture::{enumerate_monitors, rescue_windows_to_primary, select_best_monitor, MonitorInfo};
 use clap::{Parser, ValueEnum};
 use session::{run_session, SessionOptions};
 use std::net::{TcpListener, TcpStream};
@@ -272,9 +272,28 @@ fn main() -> Result<()> {
         }
         active_session.store(false, Ordering::Release);
         tray::update_status("Miller Display Host — 待機中");
+        if !monitor.is_primary {
+            if let Ok(current_monitors) = enumerate_monitors() {
+                if let Some(m) = current_monitors
+                    .into_iter()
+                    .find(|m| m.name == monitor.name || !m.is_primary)
+                {
+                    rescue_windows_to_primary(m.rect());
+                }
+            } else {
+                rescue_windows_to_primary(monitor.rect());
+            }
+        }
         info!("ready for next connection...");
     }
 
+    if !monitor.is_primary {
+        if let Ok(current_monitors) = enumerate_monitors() {
+            for m in current_monitors.into_iter().filter(|m| !m.is_primary) {
+                rescue_windows_to_primary(m.rect());
+            }
+        }
+    }
     shutdown.store(true, Ordering::Release);
     Ok(())
 }

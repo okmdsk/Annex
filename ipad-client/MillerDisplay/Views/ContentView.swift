@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var state: ConnectionState
+    @State private var showWiFiPin = false
     private let appVersion = AppVersion.current
 
     var body: some View {
@@ -22,6 +23,7 @@ struct ContentView: View {
                     headerCard
                     usbStatusBanner
                     profilePickerSection
+                    wifiPinSection
                     discoveredHostsSection
                     manualConnectSection
 
@@ -147,6 +149,41 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+        }
+    }
+
+    private var wifiPinSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Wi-Fi 接続用 PIN")
+                .font(.headline)
+
+            Text("Wi-Fi 接続時のみ必要（USB-C では不要）。Windows ホスト起動時に表示される PIN を入力してください。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 10) {
+                Group {
+                    if showWiFiPin {
+                        TextField("例: 123456", text: $state.wifiPin)
+                    } else {
+                        SecureField("例: 123456", text: $state.wifiPin)
+                    }
+                }
+                .font(.body.monospaced())
+                .textFieldStyle(.roundedBorder)
+                .keyboardType(.asciiCapable)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+
+                Button {
+                    showWiFiPin.toggle()
+                } label: {
+                    Image(systemName: showWiFiPin ? "eye.slash" : "eye")
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel(showWiFiPin ? "PIN を隠す" : "PIN を表示")
             }
         }
     }

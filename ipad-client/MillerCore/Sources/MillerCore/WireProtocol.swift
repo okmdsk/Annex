@@ -12,6 +12,10 @@ public enum MillerWireConstants {
 
     public static let videoFlagKeyframe: UInt8 = 0x01
     public static let videoFlagHasSpsPps: UInt8 = 0x02
+
+    public static let authNonceLength: Int = 32
+    public static let authStatusOK: UInt8 = 0
+    public static let authStatusFailed: UInt8 = 1
 }
 
 public enum MillerMessageType: UInt8, Sendable, Equatable {
@@ -22,6 +26,9 @@ public enum MillerMessageType: UInt8, Sendable, Equatable {
     case ping = 0x05
     case pong = 0x06
     case requestKeyframe = 0x07
+    case authChallenge = 0x08
+    case authResponse = 0x09
+    case authResult = 0x0A
 }
 
 public enum MillerWireError: Error, Sendable, Equatable {
@@ -235,6 +242,44 @@ public struct InputEventPayload: Sendable, Equatable {
         let arg1 = Int16(bitPattern: readU16BE(bytes, 5))
         let arg2 = Int16(bitPattern: readU16BE(bytes, 7))
         return InputEventPayload(kind: kind, x: x, y: y, arg1: arg1, arg2: arg2)
+    }
+}
+
+public struct AuthResultPayload: Sendable, Equatable {
+    public var status: UInt8
+    public var message: String
+
+    public init(status: UInt8, message: String) {
+        self.status = status
+        self.message = message
+    }
+
+    public func encode() throws -> Data {
+        let msgBytes = Array(message.utf8)
+        guard msgBytes.count <= Int(UInt16.max) else {
+            throw MillerWireError.payloadTooLarge(msgBytes.count)
+        }
+        var out = Data(capacity: 3 + msgBytes.count)
+        out.append(status)
+        appendBE(&out, UInt16(msgBytes.count))
+        out.append(contentsOf: msgBytes)
+        return out
+    }
+
+    public static func decode(from data: Data) throws -> AuthResultPayload {
+        guard data.count >= 3 else {
+            throw MillerWireError.payloadTooShort(expected: 3, actual: data.count)
+        }
+        let bytes = Array(data)
+        let status = bytes[0]
+        let msgLen = Int(readU16BE(bytes, 1))
+        guard bytes.count == 3 + msgLen else {
+            throw MillerWireError.payloadLengthMismatch(expected: 3 + msgLen, actual: bytes.count)
+        }
+        guard let message = String(bytes: bytes[3..<(3 + msgLen)], encoding: .utf8) else {
+            throw MillerWireError.invalidUTF8
+        }
+        return AuthResultPayload(status: status, message: message)
     }
 }
 

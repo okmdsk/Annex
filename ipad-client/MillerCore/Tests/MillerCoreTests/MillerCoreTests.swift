@@ -187,4 +187,25 @@ struct MillerCoreTests {
         #expect(missing.buildNumber == "0")
         #expect(missing.displayString == "v0.0.0 (0)")
     }
+
+    @Test("AuthResult payload round-trip")
+    func authResultPayloadRoundTrip() throws {
+        for (status, message) in [
+            (MillerWireConstants.authStatusOK, "OK"),
+            (MillerWireConstants.authStatusFailed, "Invalid PIN"),
+        ] {
+            let payload = AuthResultPayload(status: status, message: message)
+            let encoded = try payload.encode()
+            #expect(encoded[0] == status)
+            #expect(try AuthResultPayload.decode(from: encoded) == payload)
+        }
+    }
+
+    @Test("MillerAuth HMAC-SHA256 matches Rust vector")
+    func millerAuthMatchesRustVector() {
+        let nonce = Data(0..<32)
+        let digest = MillerAuth.computeResponse(pin: "123456", nonce: nonce)
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        #expect(hex == "e8ac8223210f8a3cf064eedce22cabefd37e79b060cb60d3e8c72fe1a13b3e26")
+    }
 }

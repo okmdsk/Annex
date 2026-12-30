@@ -31,6 +31,7 @@ final class ConnectionState: ObservableObject {
     @Published var discoveredHosts: [DiscoveredHost] = []
     @Published var manualAddress: String = ""
     @Published var manualPort: String = "\(MillerWireConstants.defaultTCPPort)"
+    @Published var wifiPin: String = ""
     @Published var touchInputEnabled: Bool = true
     @Published var isUSBListenerReady: Bool = false
 
@@ -77,7 +78,8 @@ final class ConnectionState: ObservableObject {
             phase = .failed(message: "ホストのIPアドレスを入力してください。")
             return
         }
-        streamClient.connectWiFi(host: trimmed, port: port, profile: selectedProfile, label: label ?? trimmed)
+        let pin = wifiPin.trimmingCharacters(in: .whitespacesAndNewlines)
+        streamClient.connectWiFi(host: trimmed, port: port, pin: pin, profile: selectedProfile, label: label ?? trimmed)
     }
 
     func connectManual() {

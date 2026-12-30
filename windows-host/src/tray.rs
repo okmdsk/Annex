@@ -19,26 +19,38 @@ mod platform {
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
         DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
         PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow,
-        TrackPopupMenu, TranslateMessage, HICON, ICONINFO, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-        MSG, SW_HIDE, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_COMMAND, WM_DESTROY,
-        WM_LBUTTONUP, WM_RBUTTONUP, WM_USER, WNDCLASSW,
+        TrackPopupMenu, TranslateMessage, HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
+        MF_STRING, MF_UNCHECKED, MSG, SW_HIDE, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER, WNDCLASSW,
     };
 
     const WM_TRAYICON: u32 = WM_USER + 1;
     const WM_UPDATE_STATUS: u32 = WM_USER + 2;
     const ID_OPEN_LOG: usize = 1001;
     const ID_DISPLAY_SETTINGS: usize = 1002;
-    const ID_RESCUE_WINDOWS: usize = 1004;
     const ID_EXIT: usize = 1003;
+    const ID_RESCUE_WINDOWS: usize = 1004;
+    const ID_TOGGLE_WIFI: usize = 1010;
+    const ID_COPY_PIN: usize = 1011;
+    const ID_REGEN_PIN: usize = 1012;
 
     struct TrayState {
         shutdown: Arc<AtomicBool>,
         log_path: PathBuf,
+        wifi: Arc<crate::wifi::WifiController>,
         status_text: Mutex<String>,
         hwnd: Mutex<isize>,
     }
 
     static TRAY_STATE: OnceLock<Arc<TrayState>> = OnceLock::new();
+
+    pub fn idle_status_text(wifi: &crate::wifi::WifiController) -> String {
+        if let Some(pin) = wifi.current_pin() {
+            format!("Miller Display Host — 待機中 (Wi-Fi PIN: {pin})")
+        } else {
+            "Miller Display Host — 待機中 (USB-C)".to_string()
+        }
+    }
 
     pub fn hide_console_window() {
         unsafe {
@@ -69,11 +81,34 @@ mod platform {
         }
     }
 
-    pub fn spawn_tray(shutdown: Arc<AtomicBool>, log_path: PathBuf) -> thread::JoinHandle<()> {
+    pub fn shutdown_tray() {
+        if let Some(state) = TRAY_STATE.get() {
+            if let Ok(raw_hwnd) = state.hwnd.lock() {
+                if *raw_hwnd != 0 {
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(*raw_hwnd as *mut _),
+                            WM_CLOSE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn spawn_tray(
+        shutdown: Arc<AtomicBool>,
+        log_path: PathBuf,
+        wifi: Arc<crate::wifi::WifiController>,
+    ) -> thread::JoinHandle<()> {
+        let initial_status = idle_status_text(&wifi);
         let state = Arc::new(TrayState {
             shutdown,
             log_path,
-            status_text: Mutex::new("Miller Display Host — 待機中".to_string()),
+            wifi,
+            status_text: Mutex::new(initial_status),
             hwnd: Mutex::new(0),
         });
         let _ = TRAY_STATE.set(Arc::clone(&state));
@@ -320,23 +355,100 @@ mod platform {
         }
     }
 
+    unsafe fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(h_wnd_new_owner: *mut std::ffi::c_void) -> i32;
+            fn EmptyClipboard() -> i32;
+            fn SetClipboardData(
+                u_format: u32,
+                h_mem: *mut std::ffi::c_void,
+            ) -> *mut std::ffi::c_void;
+            fn CloseClipboard() -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut std::ffi::c_void;
+            fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+            fn GlobalUnlock(h_mem: *mut std::ffi::c_void) -> i32;
+            fn GlobalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        }
+
+        const CF_UNICODETEXT: u32 = 13;
+        const GMEM_MOVEABLE: u32 = 0x0002;
+
+        let wide = to_wide(text);
+        let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+        if OpenClipboard(hwnd.0) == 0 {
+            return false;
+        }
+
+        let mut ok = false;
+        if EmptyClipboard() != 0 {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if !hmem.is_null() {
+                let ptr = GlobalLock(hmem) as *mut u16;
+                if !ptr.is_null() {
+                    std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+                    GlobalUnlock(hmem);
+                    if !SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                        ok = true;
+                    } else {
+                        GlobalFree(hmem);
+                    }
+                } else {
+                    GlobalFree(hmem);
+                }
+            }
+        }
+        CloseClipboard();
+        ok
+    }
+
     unsafe fn show_context_menu(hwnd: HWND) {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
 
-        let status = TRAY_STATE
-            .get()
-            .and_then(|s| s.status_text.lock().ok().map(|t| t.clone()))
-            .unwrap_or_else(|| "Miller Display Host".to_string());
+        let (status, wifi_on, wifi_pin) = match TRAY_STATE.get() {
+            Some(s) => (
+                s.status_text
+                    .lock()
+                    .ok()
+                    .map(|t| t.clone())
+                    .unwrap_or_else(|| "Miller Display Host".to_string()),
+                s.wifi.is_enabled(),
+                s.wifi.current_pin(),
+            ),
+            None => ("Miller Display Host".to_string(), false, None),
+        };
 
         let status_w = to_wide(&status);
+        let toggle_wifi_w = to_wide("Wi-Fi 接続を許可 (LAN / PIN 認証)");
         let rescue_w = to_wide("ウィンドウをメイン画面に戻す (Move Windows to Main)");
         let log_w = to_wide("ログを開く (Open Log)");
         let disp_w = to_wide("ディスプレイ設定を開く (Display Settings)");
         let exit_w = to_wide("終了 (Exit)");
 
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_w.as_ptr()));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+
+        let wifi_flags = MF_STRING | if wifi_on { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(
+            menu,
+            wifi_flags,
+            ID_TOGGLE_WIFI,
+            PCWSTR(toggle_wifi_w.as_ptr()),
+        );
+        if wifi_on {
+            if let Some(pin) = wifi_pin {
+                let copy_w = to_wide(&format!("Wi-Fi PIN: {pin} (クリックでコピー)"));
+                let regen_w = to_wide("Wi-Fi PIN を再生成 (New PIN)");
+                let _ = AppendMenuW(menu, MF_STRING, ID_COPY_PIN, PCWSTR(copy_w.as_ptr()));
+                let _ = AppendMenuW(menu, MF_STRING, ID_REGEN_PIN, PCWSTR(regen_w.as_ptr()));
+            }
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
@@ -399,6 +511,36 @@ mod platform {
             WM_COMMAND => {
                 let cmd_id = wparam.0 & 0xFFFF;
                 match cmd_id {
+                    ID_TOGGLE_WIFI => {
+                        if let Some(state) = TRAY_STATE.get() {
+                            match state.wifi.toggle() {
+                                Ok(_) => update_status(&idle_status_text(&state.wifi)),
+                                Err(err) => {
+                                    tracing::warn!("failed to toggle Wi-Fi mode: {err:#}");
+                                }
+                            }
+                        }
+                    }
+                    ID_COPY_PIN => {
+                        if let Some(pin) = TRAY_STATE.get().and_then(|s| s.wifi.current_pin()) {
+                            if copy_text_to_clipboard(hwnd, &pin) {
+                                tracing::info!("copied Wi-Fi PIN to clipboard");
+                            } else {
+                                tracing::warn!("failed to copy Wi-Fi PIN to clipboard");
+                            }
+                        }
+                    }
+                    ID_REGEN_PIN => {
+                        if let Some(state) = TRAY_STATE.get() {
+                            match state.wifi.regenerate_pin() {
+                                Ok(Some(_)) => update_status(&idle_status_text(&state.wifi)),
+                                Ok(None) => {}
+                                Err(err) => {
+                                    tracing::warn!("failed to regenerate Wi-Fi PIN: {err:#}");
+                                }
+                            }
+                        }
+                    }
                     ID_RESCUE_WINDOWS => {
                         if let Ok(monitors) = crate::capture::enumerate_monitors() {
                             for m in monitors.into_iter().filter(|m| !m.is_primary) {
@@ -424,6 +566,10 @@ mod platform {
                 }
                 LRESULT(0)
             }
+            WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
             WM_DESTROY => {
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -442,9 +588,21 @@ mod platform {
 
     pub fn hide_console_window() {}
     pub fn update_status(_text: &str) {}
-    pub fn spawn_tray(_shutdown: Arc<AtomicBool>, _log_path: PathBuf) -> thread::JoinHandle<()> {
+    pub fn shutdown_tray() {}
+    pub fn idle_status_text(wifi: &crate::wifi::WifiController) -> String {
+        if let Some(pin) = wifi.current_pin() {
+            format!("Miller Display Host — 待機中 (Wi-Fi PIN: {pin})")
+        } else {
+            "Miller Display Host — 待機中 (USB-C)".to_string()
+        }
+    }
+    pub fn spawn_tray(
+        _shutdown: Arc<AtomicBool>,
+        _log_path: PathBuf,
+        _wifi: Arc<crate::wifi::WifiController>,
+    ) -> thread::JoinHandle<()> {
         thread::spawn(|| {})
     }
 }
 
-pub use platform::{hide_console_window, spawn_tray, update_status};
+pub use platform::{hide_console_window, idle_status_text, shutdown_tray, spawn_tray, update_status};

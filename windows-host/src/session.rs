@@ -4,7 +4,8 @@ use crate::capture::{enumerate_monitors, set_monitor_resolution, DesktopCapturer
 use crate::encoder::H264Encoder;
 use crate::input::InputInjector;
 use crate::protocol::{
-    HelloPayload, InputEventPayload, MessageType, Packet, StreamConfigPayload, CODEC_H264_ANNEXB,
+    AuthResultPayload, HelloPayload, InputEventPayload, MessageType, Packet, StreamConfigPayload,
+    AUTH_STATUS_FAILED, AUTH_STATUS_OK, CODEC_H264_ANNEXB, MAX_CONTROL_PAYLOAD_LEN,
     VIDEO_FLAG_HAS_SPS_PPS, VIDEO_FLAG_KEYFRAME,
 };
 use anyhow::{Context, Result};
@@ -21,6 +22,7 @@ pub struct SessionOptions {
     pub fps: u8,
     pub bitrate_kbps: u32,
     pub enable_input: bool,
+    pub auth_pin: Option<String>,
     pub transport_label: &'static str,
 }
 
@@ -41,7 +43,9 @@ pub fn run_session(
     let session_start = Instant::now();
 
     // 1. Receive Hello from iPad client
-    let hello_pkt = Packet::decode_from_reader(&mut read_stream).context("waiting for Hello")?;
+    let hello_pkt =
+        Packet::decode_from_reader_with_limit(&mut read_stream, MAX_CONTROL_PAYLOAD_LEN)
+            .context("waiting for Hello")?;
     let hello = if hello_pkt.msg_type == MessageType::Hello {
         HelloPayload::decode(&hello_pkt.payload)?
     } else {
@@ -51,6 +55,74 @@ pub fn run_session(
         "[{}] client connected: {} (requested {}x{} @ {}fps)",
         opts.transport_label, hello.device_name, hello.width, hello.height, hello.fps
     );
+
+    // 1b. Require HMAC-SHA256 challenge-response PIN authentication before changing
+    //     display settings, capturing video, or accepting input events.
+    if let Some(ref pin) = opts.auth_pin {
+        let nonce = crate::auth::generate_nonce().context("generating auth nonce")?;
+        let challenge = Packet::new(
+            MessageType::AuthChallenge,
+            0,
+            monotonic_us(session_start),
+            nonce.to_vec(),
+        );
+        {
+            use std::io::Write;
+            let mut w = writer.lock().unwrap();
+            challenge.write_to(&mut *w)?;
+            w.flush()?;
+        }
+
+        let resp_pkt =
+            Packet::decode_from_reader_with_limit(&mut read_stream, MAX_CONTROL_PAYLOAD_LEN)
+                .context("waiting for AuthResponse")?;
+        let ok = resp_pkt.msg_type == MessageType::AuthResponse
+            && crate::auth::verify_auth_response(pin, &nonce, &resp_pkt.payload);
+
+        if !ok {
+            warn!(
+                "[{}] authentication failed from {:?}",
+                opts.transport_label,
+                read_stream.peer_addr().ok()
+            );
+            thread::sleep(Duration::from_secs(1));
+            let fail = AuthResultPayload {
+                status: AUTH_STATUS_FAILED,
+                message: "Invalid PIN".to_string(),
+            };
+            if let Ok(payload) = fail.encode() {
+                let fail_pkt = Packet::new(
+                    MessageType::AuthResult,
+                    0,
+                    monotonic_us(session_start),
+                    payload,
+                );
+                use std::io::Write;
+                let mut w = writer.lock().unwrap();
+                let _ = fail_pkt.write_to(&mut *w).and_then(|_| Ok(w.flush()?));
+            }
+            anyhow::bail!("client PIN authentication failed");
+        }
+
+        let ok_payload = AuthResultPayload {
+            status: AUTH_STATUS_OK,
+            message: "OK".to_string(),
+        }
+        .encode()?;
+        let ok_pkt = Packet::new(
+            MessageType::AuthResult,
+            0,
+            monotonic_us(session_start),
+            ok_payload,
+        );
+        {
+            use std::io::Write;
+            let mut w = writer.lock().unwrap();
+            ok_pkt.write_to(&mut *w)?;
+            w.flush()?;
+        }
+        info!("[{}] client PIN authentication succeeded", opts.transport_label);
+    }
 
     // 2. Refresh current monitor state, apply iPad's requested resolution to virtual
     //    (non-primary) display if available, then initialize DXGI capture & H.264 encoder
@@ -150,7 +222,10 @@ pub fn run_session(
             while reader_alive.load(Ordering::Relaxed)
                 && !reader_shutdown.load(Ordering::Relaxed)
             {
-                let pkt = match Packet::decode_from_reader(&mut read_stream) {
+                let pkt = match Packet::decode_from_reader_with_limit(
+                    &mut read_stream,
+                    MAX_CONTROL_PAYLOAD_LEN,
+                ) {
                     Ok(p) => p,
                     Err(err) => {
                         let is_timeout = err
@@ -194,7 +269,13 @@ pub fn run_session(
                     MessageType::RequestKeyframe => {
                         reader_kf.store(true, Ordering::Release);
                     }
-                    MessageType::Pong | MessageType::Hello | MessageType::StreamConfig | MessageType::VideoFrame => {}
+                    MessageType::Pong
+                    | MessageType::Hello
+                    | MessageType::StreamConfig
+                    | MessageType::VideoFrame
+                    | MessageType::AuthChallenge
+                    | MessageType::AuthResponse
+                    | MessageType::AuthResult => {}
                 }
             }
             reader_alive.store(false, Ordering::Release);

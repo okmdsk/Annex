@@ -7,11 +7,15 @@ use std::io::{Read, Write};
 pub const MAGIC: [u8; 4] = *b"MLR1";
 pub const HEADER_LEN: usize = 20;
 pub const MAX_PAYLOAD_LEN: usize = 16 * 1024 * 1024; // 16 MiB
+pub const MAX_CONTROL_PAYLOAD_LEN: usize = 64 * 1024; // 64 KiB
 
 pub const CODEC_H264_ANNEXB: u8 = 0;
 
 pub const VIDEO_FLAG_KEYFRAME: u8 = 0x01;
 pub const VIDEO_FLAG_HAS_SPS_PPS: u8 = 0x02;
+
+pub const AUTH_STATUS_OK: u8 = 0;
+pub const AUTH_STATUS_FAILED: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -23,6 +27,9 @@ pub enum MessageType {
     Ping = 0x05,
     Pong = 0x06,
     RequestKeyframe = 0x07,
+    AuthChallenge = 0x08,
+    AuthResponse = 0x09,
+    AuthResult = 0x0A,
 }
 
 impl TryFrom<u8> for MessageType {
@@ -37,6 +44,9 @@ impl TryFrom<u8> for MessageType {
             0x05 => Ok(Self::Ping),
             0x06 => Ok(Self::Pong),
             0x07 => Ok(Self::RequestKeyframe),
+            0x08 => Ok(Self::AuthChallenge),
+            0x09 => Ok(Self::AuthResponse),
+            0x0A => Ok(Self::AuthResult),
             other => bail!("unknown MillerWire message type: 0x{other:02x}"),
         }
     }
@@ -96,6 +106,13 @@ impl Packet {
     }
 
     pub fn decode_from_reader<R: Read>(reader: &mut R) -> Result<Self> {
+        Self::decode_from_reader_with_limit(reader, MAX_PAYLOAD_LEN)
+    }
+
+    pub fn decode_from_reader_with_limit<R: Read>(
+        reader: &mut R,
+        max_payload_len: usize,
+    ) -> Result<Self> {
         let mut h = [0u8; HEADER_LEN];
         reader.read_exact(&mut h).context("reading packet header")?;
 
@@ -114,11 +131,11 @@ impl Packet {
         let timestamp_us = u64::from_be_bytes([h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15]]);
         let payload_len = u32::from_be_bytes([h[16], h[17], h[18], h[19]]) as usize;
 
-        if payload_len > MAX_PAYLOAD_LEN {
+        if payload_len > max_payload_len {
             bail!(
                 "incoming payload length {} exceeds limit {}",
                 payload_len,
-                MAX_PAYLOAD_LEN
+                max_payload_len
             );
         }
 
@@ -319,6 +336,44 @@ impl InputEventPayload {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthResultPayload {
+    pub status: u8,
+    pub message: String,
+}
+
+impl AuthResultPayload {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let msg_bytes = self.message.as_bytes();
+        if msg_bytes.len() > u16::MAX as usize {
+            bail!("auth result message too long: {} bytes", msg_bytes.len());
+        }
+        let mut out = Vec::with_capacity(3 + msg_bytes.len());
+        out.push(self.status);
+        out.extend_from_slice(&(msg_bytes.len() as u16).to_be_bytes());
+        out.extend_from_slice(msg_bytes);
+        Ok(out)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() < 3 {
+            bail!("AuthResult payload too short: {} bytes", bytes.len());
+        }
+        let status = bytes[0];
+        let msg_len = u16::from_be_bytes([bytes[1], bytes[2]]) as usize;
+        if bytes.len() != 3 + msg_len {
+            bail!(
+                "AuthResult payload length mismatch: expected {}, got {}",
+                3 + msg_len,
+                bytes.len()
+            );
+        }
+        let message =
+            String::from_utf8(bytes[3..].to_vec()).context("AuthResult message UTF-8")?;
+        Ok(Self { status, message })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,5 +458,28 @@ mod tests {
         big[4] = MessageType::VideoFrame as u8;
         big[16..20].copy_from_slice(&((MAX_PAYLOAD_LEN + 1) as u32).to_be_bytes());
         assert!(Packet::decode_from_reader(&mut Cursor::new(big)).is_err());
+
+        let mut big_ctrl = [0u8; HEADER_LEN];
+        big_ctrl[0..4].copy_from_slice(&MAGIC);
+        big_ctrl[4] = MessageType::Hello as u8;
+        big_ctrl[16..20].copy_from_slice(&((MAX_CONTROL_PAYLOAD_LEN + 1) as u32).to_be_bytes());
+        assert!(
+            Packet::decode_from_reader_with_limit(&mut Cursor::new(big_ctrl), MAX_CONTROL_PAYLOAD_LEN)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn auth_result_roundtrip() {
+        for (status, msg) in [(AUTH_STATUS_OK, "OK"), (AUTH_STATUS_FAILED, "Invalid PIN")] {
+            let res = AuthResultPayload {
+                status,
+                message: msg.to_string(),
+            };
+            let bytes = res.encode().unwrap();
+            assert_eq!(bytes[0], status);
+            let decoded = AuthResultPayload::decode(&bytes).unwrap();
+            assert_eq!(decoded, res);
+        }
     }
 }

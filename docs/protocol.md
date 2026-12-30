@@ -6,7 +6,8 @@ Miller は、Windows 11 Pro の拡張ディスプレイ映像を iPad Air 11-inc
 
 すべての通信は **`TCP_NODELAY = true`** の TCP ストリーム上で、ビッグエンディアン（ネットワークバイトオーダー）のフレーム単位で行います。
 
-### Wi-Fi (LAN) モード
+### Wi-Fi (LAN) モード（オプトイン）
+- 既定のホスト起動モードは **USB-C のみ (`--mode usb`)** です。`--mode both` または `--mode wifi` 指定時のみ Wi-Fi 待ち受けが有効になります。
 - **Windows ホスト**: TCP ポート `9876`（`--port` で変更可）で待機し、1.5 秒ごとに UDP ブロードキャスト `255.255.255.255:9877` へビーコンを送信します。
   - ビーコン形式（UTF-8 1 行）:
     ```text
@@ -14,6 +15,7 @@ Miller は、Windows 11 Pro の拡張ディスプレイ映像を iPad Air 11-inc
     ```
     例: `MILLER_HOST|v1|DESKTOP-WIN11|9876|2360x1640@60`
 - **iPad クライアント**: UDP `9877` をリッスンしてホストを自動検出し、選択したホストの `<ip>:<tcp_port>` へ TCP 接続します。
+- **認証**: Wi-Fi 接続では `Hello` 受信直後に **HMAC-SHA256 チャレンジレスポンス PIN 認証**（`0x08` / `0x09` / `0x0A`）を必須とします。映像および入力ストリーム自体は TLS 暗号化されていない（平文 TCP）ため、信頼できるプライベート LAN 上でのみ使用してください。
 
 ### USB-C (`usbmuxd`) モード
 - **iPad クライアント**: Wi-Fi 待機と並行してローカル TCP ポート `9876` で `NWListener` を起動します。
@@ -36,7 +38,7 @@ Miller は、Windows 11 Pro の拡張ディスプレイ映像を iPad Air 11-inc
 | `8..16` | 8 | `timestamp_us` | `u64` | 送信側の単調増加タイムスタンプ（マイクロ秒） |
 | `16..20` | 4 | `payload_len` | `u32` | ペイロードバイト長（上限 `16 * 1024 * 1024` = 16 MiB） |
 
-`payload_len` が 16 MiB を超える場合、または `magic` が `"MLR1"` と一致しない場合はエラーとして切断します。
+`payload_len` が上限（動画含む一般受信は `16 * 1024 * 1024` = 16 MiB、ホスト側のクライアント→ホスト制御メッセージ受信は `64 * 1024` = 64 KiB）を超える場合、または `magic` が `"MLR1"` と一致しない場合はエラーとして切断します。
 
 ---
 
@@ -98,3 +100,28 @@ H.264 Annex-B アクセスユニット（`00 00 00 01` スタートコード）�
 
 ### `0x07` `RequestKeyframe`（Client → Host）
 ペイロード空。ホスト側エンコーダへ即時 IDR キーフレームの生成を要求します。
+
+### Wi-Fi PIN 認証ハンドシェイク（`0x08` / `0x09` / `0x0A`）
+Wi-Fi 接続時、ホストは `Hello` 受信後、ディスプレイ設定変更・映像キャプチャ・入力注入を有効化する前に以下の認証を行います。
+
+1. Client → Host: `Hello` (`0x01`)
+2. Host → Client: `AuthChallenge` (`0x08`) — CSPRNG で生成した 32 バイトのランダム `nonce`
+3. Client → Host: `AuthResponse` (`0x09`) — 32 バイトのダイジェスト:
+   ```text
+   HMAC-SHA256(key = UTF-8(PIN), message = "MillerWire-v1-Auth:" || nonce)
+   ```
+4. Host → Client: `AuthResult` (`0x0A`) — 検証結果（定数時間比較。失敗時は 1 秒待機後に切断）
+5. 認証成功時のみ Host → Client: `StreamConfig` (`0x02`) を送信し、映像配信・入力受信を開始
+
+#### `0x08` `AuthChallenge`（Host → Client）
+ペイロードは固定 32 バイトのランダム `nonce`。
+
+#### `0x09` `AuthResponse`（Client → Host）
+ペイロードは固定 32 バイトの HMAC-SHA256 ダイジェスト。
+
+#### `0x0A` `AuthResult`（Host → Client）
+| フィールド | 型 | 説明 |
+|---|---|---|
+| `status` | `u8` | `0` = 成功, `1` = 認証失敗 |
+| `message_len` | `u16` | メッセージ UTF-8 バイト長 |
+| `message` | `[u8; len]` | UTF-8 メッセージ（例: `"OK"`, `"Invalid PIN"`） |

@@ -11,8 +11,13 @@ Windows 11 Pro の画面を **iPad Air 11-inch (M4)**（`2360×1640 @ 60Hz`, 264
 - **`docs/protocol.md`**: `MillerWire v1` バイナリプロトコル仕様。
 
 ### 接続方式（両対応）
-- **USB-C 有線（最速・推奨）**: Apple Mobile Device Service (`127.0.0.1:27015`, usbmuxd v1) 経由で自動接続。電波干渉ゼロで安定・超低遅延です。
-- **Wi-Fi (LAN)**: 同じローカルネットワーク上で自動検出（UDP `9877`）または IP 手動入力で接続（TCP `9876`）。
+- **USB-C 有線（既定・最速・推奨）**: Apple Mobile Device Service (`127.0.0.1:27015`, usbmuxd v1) 経由で自動接続。ネットワークポートを開かないため最も安全で、電波干渉ゼロ・超低遅延です。
+- **Wi-Fi (LAN)（オプトイン）**: システムトレイメニューの **「Wi-Fi 接続を許可 (LAN / PIN 認証)」** を ON にするか、`--mode both` / `--mode wifi` 指定時のみ有効。同じローカルネットワーク上で自動検出（UDP `9877`）または IP 手動入力で接続（TCP `9876`）。接続時に **HMAC-SHA256 チャレンジレスポンス PIN 認証**を必須とします。
+
+> **セキュリティ上の注意**
+> - `miller-host` は既定で **USB-C のみ待機 (`--mode usb`)** します（起動時はネットワークポートを開きません）。
+> - Wi-Fi 接続を使うときは **PIN 認証（HMAC-SHA256 チャレンジレスポンス）が必須**です。`--pin` または環境変数 `MILLER_PIN` を指定しない場合は 6 桁のランダム PIN が自動生成され、システムトレイメニュー（クリックでコピー・再生成可能）およびログに表示されます。
+> - **Wi-Fi 通信の映像・入力データは TLS 暗号化されていません（平文 TCP）**。職場・大学・ホテルなどの共有 Wi-Fi や信頼できないネットワークでは Wi-Fi モードを OFF のままにし、**USB-C 有線モード（既定）**を使用してください。
 
 ---
 
@@ -56,9 +61,22 @@ cargo build --release
 # 認識しているモニター一覧を確認
 .\target\release\miller-host.exe --list-monitors
 
-# 起動（既定で拡張された iPad 解像度モニターを自動選択・USB-C / Wi-Fi 両待機）
+# 起動（既定は USB-C のみ待機。安全・最速）
 .\target\release\miller-host.exe
+
+# Wi-Fi (LAN) も使う場合（起動ログに 6 桁 PIN が表示されます）
+.\target\release\miller-host.exe --mode both
+
+# システムトレイ常駐モード（コンソール非表示・ダブルクリック運用向け）
+.\target\release\miller-host.exe --tray
 ```
+
+#### システムトレイ GUI 操作
+`miller-host.exe` を起動すると（`--tray` なしでも）通知領域にアイコンが表示されます。アイコンをクリックすると、再起動や CLI 引数なしで以下を操作できます。
+- **Wi-Fi 接続を許可 (LAN / PIN 認証)**: TCP `9876` / UDP `9877` の待受を ON / OFF 切替（既定 OFF）
+- **Wi-Fi PIN: xxxxxx (クリックでコピー)**: Wi-Fi ON 時に表示。クリックで PIN をクリップボードへコピー
+- **Wi-Fi PIN を再生成 (New PIN)**: 6 桁のランダム PIN を即時再発行
+- **ウィンドウをメイン画面に戻す / ログを開く / ディスプレイ設定を開く / 終了**
 
 #### 主な CLI オプション
 
@@ -69,8 +87,17 @@ cargo build --release
 | `--port <PORT>` | `9876` | Wi-Fi 待機および USB-C トンネルの TCP ポート |
 | `--fps <FPS>` | `60` | 目標フレームレート |
 | `--bitrate <MBPS>` | `25` | H.264 目標ビットレート（Mbps） |
-| `--mode <both\|usb\|wifi>` | `both` | 待機トランスポートの制限 |
+| `--mode <usb\|both\|wifi>` | `usb` | 起動時の待受トランスポート（トレイから後から Wi-Fi を ON/OFF 可能） |
+| `--pin <PIN>` | 自動生成（6桁） | Wi-Fi 接続時に要求する固定 PIN（4文字以上。環境変数 `MILLER_PIN` でも指定可） |
 | `--no-input` | 無効 | iPad からのタッチ/マウス入力転送を無効化 |
+| `--tray` | 無効 | コンソールウィンドウを非表示にしてシステムトレイ常駐で起動（ログはファイル出力） |
+
+#### ファイアウォールルールの削除（アンインストール時）
+`scripts\setup-vdd.ps1` が追加した受信ルールを削除する場合は、管理者権限の PowerShell で次を実行します。
+
+```powershell
+Remove-NetFirewallRule -DisplayName "Miller Display Host (TCP)", "Miller Display Host Discovery (UDP)"
+```
 
 ---
 
@@ -81,6 +108,7 @@ cargo build --release
 3. プロジェクト設定 → `MillerDisplay` ターゲット → **Signing & Capabilities** でご自身の **Team** を選択します（必要に応じて `PRODUCT_BUNDLE_IDENTIFIER` を固有の名前に変更）。
 4. iPad Air 11-inch (M4) を Mac に接続してビルド・実行（Cmd+R）します。
 5. 初回起動時は、iPad の **ローカルネットワークアクセス許可** を「許可」してください。
+6. **Wi-Fi 接続を使う場合**: Windows 側のシステムトレイメニューで **「Wi-Fi 接続を許可 (LAN / PIN 認証)」** を ON にし（または `--mode both` / `--mode wifi` で起動）、表示された PIN を iPad アプリの **「Wi-Fi 接続用 PIN」** 欄に入力してからホストを選択して接続します（USB-C 有線接続では PIN 不要）。
 
 > **ヒント**: `MillerCore` の単体テストは Mac 上で直接実行できます。
 > ```bash
@@ -118,19 +146,17 @@ cargo build --release
 - `Test-NetConnection 127.0.0.1 -Port 27015` が `TcpTestSucceeded : True` になることを確認してください。
 - iPad で Miller アプリを開き、接続待機画面に **「USB-C 有線待機中 (最速モード)」** と緑ドットが表示されていることを確認してください。
 
-### Wi-Fi でホストが自動検出されない
+### Wi-Fi でホストが自動検出されない / 接続できない
+- Windows 側のシステムトレイで **「Wi-Fi 接続を許可」** が ON になっていること（または `--mode both` / `--mode wifi` で起動していること）、および表示された PIN を iPad 側へ正確に入力していることを確認してください。
 - Windows と iPad が同じローカルネットワーク（ゲスト Wi-Fi でなく端末間通信が許可された SSID）に接続されているか確認してください。
 - Windows のネットワークプロファイルが **プライベート** になっていることを確認してください。
 - 自動検出されない場合でも、iPad の **手動接続** 欄に Windows の IPv4 アドレス（`ipconfig` で確認）を入力すれば接続できます。
 
 ---
 
-## 5. ローカル検証状況
+## 5. ライセンス・免責事項
 
-この開発環境（macOS Command Line Tools）で以下を検証済みです。
-- `MillerCore` の Swift ビルドおよび単体テスト（8 件全件合格）
-- `project.pbxproj` / `Info.plist` / `vdd_settings.ipad-air-11.xml` / `Cargo.toml` / `Assets.xcassets` の構文検証
-
-以下は実環境でのビルドが必要です（本環境には full Xcode.app および Rust/Windows ツールチェーンが未導入のため）。
-- Windows 11 Pro での `cargo build --release` と実機ストリーミング動作確認
-- Xcode（iPadOS SDK）での `MillerDisplay.xcodeproj` ビルドと iPad Air 11-inch (M4) 実機インストール
+- 本プロジェクトは **MIT License** のもとで公開されています。詳細は [LICENSE](LICENSE) をご覧ください。
+- 本プロジェクトは非公式の個人開発プロジェクトであり、Microsoft Corporation および Apple Inc. とは一切関係ありません。
+- `Windows` / `Windows 11`、`iPad` / `iPad Air` / `Apple Pencil` / `Liquid Retina` / `Apple Devices` / `iTunes` などの名称は各社の商標または登録商標です。
+- USB-C 接続モードは Apple Mobile Device Service（`usbmuxd`）のローカル通信仕様に依存しているため、将来の OS や関連アプリの更新により動作しなくなる場合があります。

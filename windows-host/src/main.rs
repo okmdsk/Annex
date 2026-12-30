@@ -1,3 +1,4 @@
+mod auth;
 mod capture;
 mod discovery;
 mod encoder;
@@ -6,17 +7,18 @@ mod protocol;
 mod session;
 mod tray;
 mod usbmux;
+mod wifi;
 
 use anyhow::{bail, Result};
 use capture::{enumerate_monitors, rescue_windows_to_primary, select_best_monitor, MonitorInfo};
 use clap::{Parser, ValueEnum};
 use session::{run_session, SessionOptions};
-use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
+use wifi::{IncomingClient, WifiConfig, WifiController};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum TransportMode {
@@ -51,9 +53,13 @@ struct Cli {
     #[arg(long, default_value_t = 25)]
     bitrate: u32,
 
-    /// Transport mode: both, usb, or wifi
-    #[arg(long, value_enum, default_value_t = TransportMode::Both)]
+    /// Transport mode: usb (default, safest), both, or wifi
+    #[arg(long, value_enum, default_value_t = TransportMode::Usb)]
     mode: TransportMode,
+
+    /// PIN required for Wi-Fi connections (or set MILLER_PIN env var; auto-generated 6-digit PIN if omitted)
+    #[arg(long)]
+    pin: Option<String>,
 
     /// Disable remote touch/mouse input injection from iPad
     #[arg(long)]
@@ -62,11 +68,6 @@ struct Cli {
     /// Run silently in the Windows system tray (hide console window, log to file)
     #[arg(long)]
     tray: bool,
-}
-
-enum IncomingClient {
-    Wifi(TcpStream),
-    Usb(TcpStream),
 }
 
 fn hostname() -> String {
@@ -154,58 +155,48 @@ fn main() -> Result<()> {
         monitor.index, monitor.name, monitor.width, monitor.height, monitor.is_primary
     );
 
+    let fixed_pin: Option<String> = cli
+        .pin
+        .clone()
+        .or_else(|| std::env::var("MILLER_PIN").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref p) = fixed_pin {
+        if p.chars().count() < auth::MIN_PIN_LEN {
+            bail!(
+                "Wi-Fi PIN must be at least {} characters",
+                auth::MIN_PIN_LEN
+            );
+        }
+    }
+
     let shutdown = Arc::new(AtomicBool::new(false));
-    let _tray_handle = if cli.tray {
-        Some(tray::spawn_tray(Arc::clone(&shutdown), log_path))
-    } else {
-        None
-    };
-    let (tx, rx) = std::sync::mpsc::channel::<IncomingClient>();
+    let active_session = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::sync_channel::<IncomingClient>(2);
 
-    // Optional Wi-Fi listener + UDP LAN discovery broadcaster
-    let _discovery_handle = if matches!(cli.mode, TransportMode::Both | TransportMode::Wifi) {
-        let listener = TcpListener::bind(("0.0.0.0", cli.port))?;
-        listener.set_nonblocking(true)?;
-        info!("Wi-Fi TCP listener ready on 0.0.0.0:{}", cli.port);
+    let wifi = Arc::new(WifiController::new(
+        WifiConfig {
+            port: cli.port,
+            hostname: hostname(),
+            width: monitor.width.min(u16::MAX as u32) as u16,
+            height: monitor.height.min(u16::MAX as u32) as u16,
+            fps: cli.fps,
+            fixed_pin,
+        },
+        Arc::clone(&shutdown),
+        Arc::clone(&active_session),
+        tx.clone(),
+    ));
 
-        let wifi_tx = tx.clone();
-        let wifi_shutdown = Arc::clone(&shutdown);
-        thread::Builder::new()
-            .name("miller-wifi-accept".to_string())
-            .spawn(move || {
-                while !wifi_shutdown.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, addr)) => {
-                            info!("incoming Wi-Fi connection from {addr}");
-                            if wifi_tx.send(IncomingClient::Wifi(stream)).is_err() {
-                                break;
-                            }
-                        }
-                        Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(100));
-                        }
-                        Err(err) => {
-                            warn!("Wi-Fi accept error: {err}");
-                            thread::sleep(Duration::from_millis(250));
-                        }
-                    }
-                }
-            })?;
+    if matches!(cli.mode, TransportMode::Both | TransportMode::Wifi) {
+        wifi.enable()?;
+    }
 
-        Some(discovery::spawn_broadcaster(
-            hostname(),
-            cli.port,
-            monitor.width.min(u16::MAX as u32) as u16,
-            monitor.height.min(u16::MAX as u32) as u16,
-            cli.fps,
-            Arc::clone(&shutdown),
-        ))
-    } else {
-        None
-    };
+    // Always expose the Windows system tray GUI so users can toggle Wi-Fi and copy/regenerate PIN.
+    let tray_handle = tray::spawn_tray(Arc::clone(&shutdown), log_path, Arc::clone(&wifi));
+    tray::update_status(&tray::idle_status_text(&wifi));
 
     // Optional USB-C (usbmuxd) auto-connect watcher
-    let active_session = Arc::new(AtomicBool::new(false));
     if matches!(cli.mode, TransportMode::Both | TransportMode::Usb) {
         let usb_tx = tx.clone();
         let usb_shutdown = Arc::clone(&shutdown);
@@ -222,12 +213,14 @@ fn main() -> Result<()> {
                             for dev in devices {
                                 match usbmux::connect_device(dev.device_id, port) {
                                     Ok(stream) => {
-                                        info!(
-                                            "connected over USB-C to DeviceID={} ({:?})",
-                                            dev.device_id, dev.serial_number
-                                        );
-                                        if usb_tx.send(IncomingClient::Usb(stream)).is_err() {
-                                            return;
+                                        info!("connected over USB-C to DeviceID={}", dev.device_id);
+                                        debug!("USB-C device serial: {:?}", dev.serial_number);
+                                        match usb_tx.try_send(IncomingClient::Usb(stream)) {
+                                            Ok(()) => {}
+                                            Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                                            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                                                return;
+                                            }
                                         }
                                         break;
                                     }
@@ -253,9 +246,16 @@ fn main() -> Result<()> {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
 
-        let (stream, label) = match incoming {
-            IncomingClient::Wifi(s) => (s, "Wi-Fi"),
-            IncomingClient::Usb(s) => (s, "USB-C"),
+        let (stream, label, auth_pin) = match incoming {
+            IncomingClient::Wifi(s) => {
+                let Some(pin) = wifi.current_pin() else {
+                    debug!("dropping queued Wi-Fi connection: Wi-Fi mode is now disabled");
+                    drop(s);
+                    continue;
+                };
+                (s, "Wi-Fi", Some(pin))
+            }
+            IncomingClient::Usb(s) => (s, "USB-C", None),
         };
 
         active_session.store(true, Ordering::Release);
@@ -265,13 +265,14 @@ fn main() -> Result<()> {
             fps: cli.fps,
             bitrate_kbps: cli.bitrate.saturating_mul(1000),
             enable_input: !cli.no_input,
+            auth_pin,
             transport_label: label,
         };
         if let Err(err) = run_session(stream, opts, Arc::clone(&shutdown)) {
             warn!("[{label}] session ended with error: {err:#}");
         }
         active_session.store(false, Ordering::Release);
-        tray::update_status("Miller Display Host — 待機中");
+        tray::update_status(&tray::idle_status_text(&wifi));
         if !monitor.is_primary {
             if let Ok(current_monitors) = enumerate_monitors() {
                 if let Some(m) = current_monitors
@@ -295,5 +296,8 @@ fn main() -> Result<()> {
         }
     }
     shutdown.store(true, Ordering::Release);
+    wifi.disable();
+    tray::shutdown_tray();
+    let _ = tray_handle.join();
     Ok(())
 }

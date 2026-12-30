@@ -16,6 +16,8 @@ final class StreamClient {
     private var listener: NWListener?
     private var activeConnection: NWConnection?
     private var activeTransport: TransportKind?
+    private var activePin: String = ""
+    private var activeHostLabel: String = ""
     private var frameBuffer = PacketFrameBuffer()
     private var pingTimer: DispatchSourceTimer?
 
@@ -105,10 +107,13 @@ final class StreamClient {
         }
         teardownActiveConnection()
         activeTransport = .usb
-        attach(connection: conn, transport: .usb, hostLabel: "Windows PC (USB-C)")
+        Task { @MainActor in
+            self.state?.phase = .connecting(target: "Windows PC (USB-C)")
+        }
+        attach(connection: conn, transport: .usb, hostLabel: "Windows PC (USB-C)", pin: "")
     }
 
-    func connectWiFi(host: String, port: UInt16, profile: DisplayProfile, label: String) {
+    func connectWiFi(host: String, port: UInt16, pin: String, profile: DisplayProfile, label: String) {
         networkQueue.async { [weak self] in
             guard let self, let nwPort = NWEndpoint.Port(rawValue: port) else { return }
             self.teardownActiveConnection()
@@ -121,7 +126,7 @@ final class StreamClient {
                 using: self.makeTCPParameters()
             )
             self.activeTransport = .wifi
-            self.attach(connection: conn, transport: .wifi, hostLabel: label, explicitProfile: profile)
+            self.attach(connection: conn, transport: .wifi, hostLabel: label, pin: pin, explicitProfile: profile)
         }
     }
 
@@ -155,9 +160,12 @@ final class StreamClient {
         connection: NWConnection,
         transport: TransportKind,
         hostLabel: String,
+        pin: String,
         explicitProfile: DisplayProfile? = nil
     ) {
         activeConnection = connection
+        activePin = pin
+        activeHostLabel = hostLabel
         frameBuffer.reset()
         decoder.reset()
         framesInWindow = 0
@@ -170,11 +178,7 @@ final class StreamClient {
             case .ready:
                 let profile = explicitProfile ?? self.readCurrentProfile()
                 self.sendHello(profile: profile)
-                self.startPingTimer()
                 self.receiveNext(on: connection)
-                Task { @MainActor in
-                    self.state?.phase = .connected(transport: transport, hostLabel: hostLabel)
-                }
             case .failed(let error):
                 self.teardownActiveConnection()
                 Task { @MainActor in
@@ -212,6 +216,8 @@ final class StreamClient {
         }
         activeConnection = nil
         activeTransport = nil
+        activePin = ""
+        activeHostLabel = ""
         frameBuffer.reset()
         decoder.reset()
     }
@@ -283,11 +289,48 @@ final class StreamClient {
 
     private func handlePacket(_ packet: MillerPacket) {
         switch packet.msgType {
+        case .authChallenge:
+            guard packet.payload.count == MillerWireConstants.authNonceLength else {
+                teardownActiveConnection()
+                Task { @MainActor in
+                    self.state?.streamConfig = nil
+                    self.state?.phase = .failed(message: "認証チャレンジの形式が不正です。")
+                }
+                return
+            }
+            guard !activePin.isEmpty else {
+                teardownActiveConnection()
+                Task { @MainActor in
+                    self.state?.streamConfig = nil
+                    self.state?.phase = .failed(message: "ホストが Wi-Fi PIN 認証を要求しています。Windows ホストに表示された PIN を入力してから再接続してください。")
+                }
+                return
+            }
+            let digest = MillerAuth.computeResponse(pin: activePin, nonce: packet.payload)
+            let resp = MillerPacket(msgType: .authResponse, timestampUs: monotonicUs(), payload: digest)
+            send(packet: resp)
+        case .authResult:
+            guard let result = try? AuthResultPayload.decode(from: packet.payload),
+                  result.status == MillerWireConstants.authStatusOK
+            else {
+                teardownActiveConnection()
+                Task { @MainActor in
+                    self.state?.streamConfig = nil
+                    self.state?.phase = .failed(message: "PIN 認証に失敗しました。Windows ホストに表示されている PIN を確認してください。")
+                }
+                return
+            }
         case .streamConfig:
             if let cfg = try? StreamConfigPayload.decode(from: packet.payload) {
                 renderer?.setVideoSize(CGSize(width: CGFloat(cfg.width), height: CGFloat(cfg.height)))
+                if pingTimer == nil {
+                    startPingTimer()
+                }
+                let transport = activeTransport ?? .wifi
+                let label = activeHostLabel
                 Task { @MainActor in
                     self.state?.streamConfig = cfg
+                    self.state?.phase = .connected(transport: transport, hostLabel: label)
                 }
             }
         case .videoFrame:
@@ -306,7 +349,7 @@ final class StreamClient {
                     self.state?.rttMs = rtt
                 }
             }
-        case .hello, .inputEvent, .requestKeyframe:
+        case .hello, .inputEvent, .requestKeyframe, .authResponse:
             break
         }
     }

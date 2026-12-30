@@ -1,0 +1,116 @@
+import MillerCore
+import SwiftUI
+
+struct DisplayCanvasView: View {
+    @EnvironmentObject private var state: ConnectionState
+    @State private var hudExpanded = false
+
+    private var videoSize: CGSize {
+        if let cfg = state.streamConfig {
+            return CGSize(width: CGFloat(cfg.width), height: CGFloat(cfg.height))
+        }
+        return CGSize(width: CGFloat(state.selectedProfile.width), height: CGFloat(state.selectedProfile.height))
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+
+            MetalVideoView(renderer: state.metalRenderer)
+                .ignoresSafeArea()
+
+            if state.touchInputEnabled {
+                TouchOverlayView(videoSize: videoSize) { event in
+                    state.sendInput(event)
+                }
+                .ignoresSafeArea()
+            }
+
+            floatingHUD
+                .padding(.top, 12)
+                .padding(.trailing, 14)
+        }
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
+    }
+
+    private var floatingHUD: some View {
+        HStack(spacing: 10) {
+            if hudExpanded {
+                HStack(spacing: 12) {
+                    // Transport badge
+                    Label(
+                        state.activeTransport?.rawValue ?? "接続中",
+                        systemImage: state.activeTransport == .usb ? "cable.connector" : "wifi"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(state.activeTransport == .usb ? Color.green.opacity(0.28) : Color.blue.opacity(0.28))
+                    .clipShape(Capsule())
+
+                    // Resolution & stats
+                    if let cfg = state.streamConfig {
+                        Text("\(cfg.width)×\(cfg.height)")
+                            .font(.caption.monospacedDigit())
+                    }
+                    Text(String(format: "%.0f fps", state.fps))
+                        .font(.caption.monospacedDigit())
+                    Text(String(format: "%.1f ms", state.rttMs))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(state.rttMs < 15 ? .green : (state.rttMs < 35 ? .yellow : .orange))
+
+                    Divider().frame(height: 16)
+
+                    // Force keyframe
+                    Button {
+                        state.requestKeyframe()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .help("キーフレームを再要求")
+
+                    // Toggle touch input
+                    Button {
+                        state.touchInputEnabled.toggle()
+                    } label: {
+                        Image(systemName: state.touchInputEnabled ? "hand.tap.fill" : "hand.raised.slash")
+                            .foregroundStyle(state.touchInputEnabled ? .white : .secondary)
+                    }
+                    .help("タッチ入力の切替")
+
+                    // Disconnect
+                    Button(role: .destructive) {
+                        state.disconnect()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.red)
+                    }
+                    .help("切断")
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                    hudExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(state.activeTransport == .usb ? Color.green : Color.blue)
+                        .frame(width: 7, height: 7)
+                    Image(systemName: hudExpanded ? "chevron.right" : "slider.horizontal.3")
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, hudExpanded ? 12 : 4)
+        .padding(.vertical, hudExpanded ? 6 : 2)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
+    }
+}

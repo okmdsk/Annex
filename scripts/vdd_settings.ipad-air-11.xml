@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vdd_settings>
+  <monitors>
+    <count>1</count>
+  </monitors>
+  <gpu>
+    <friendlyname>default</friendlyname>
+  </gpu>
+  <resolutions>
+    <!-- iPad Air 11-inch (M4) Native Liquid Retina (264 ppi) -->
+    <resolution>
+      <width>2360</width>
+      <height>1640</height>
+      <refresh_rate>60</refresh_rate>
+    </resolution>
+    <!-- Balanced 1.5x aspect-exact -->
+    <resolution>
+      <width>1770</width>
+      <height>1230</height>
+      <refresh_rate>60</refresh_rate>
+    </resolution>
+    <!-- Crisp 2x integer scale (logical 1x point size) -->
+    <resolution>
+      <width>1180</width>
+      <height>820</height>
+      <refresh_rate>60</refresh_rate>
+    </resolution>
+    <!-- Fallback 16:10 -->
+    <resolution>
+      <width>1920</width>
+      <height>1200</height>
+      <refresh_rate>60</refresh_rate>
+    </resolution>
+  </resolutions>
+  <options>
+    <CustomEdid>false</CustomEdid>
+    <PreventSpoof>false</PreventSpoof>
+    <EdidCeaOverride>false</EdidCeaOverride>
+    <HardwareCursor>true</HardwareCursor>
+    <SDR10bit>false</SDR10bit>
+    <HDRPlus>false</HDRPlus>
+    <logging>false</logging>
+    <debuglogging>false</debuglogging>
+  </options>
+</vdd_settings>

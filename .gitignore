@@ -1,0 +1,30 @@
+# macOS / Windows OS metadata
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# Rust / Cargo & xwin cross-compile cache
+windows-host/target/
+.xwin-cache/
+**/*.rs.bk
+
+# Swift / Xcode
+ipad-client/build/
+ipad-client/MillerCore/.build/
+ipad-client/MillerCore/.swiftpm/
+**/DerivedData/
+**/xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo

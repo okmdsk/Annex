@@ -1,0 +1,314 @@
+import Foundation
+import MillerCore
+import Network
+import UIKit
+
+/// Dual-transport MillerWire v1 client:
+/// - Listens on local TCP port 9876 for incoming USB-C (`usbmuxd`) connections from Windows.
+/// - Connects outbound over Wi-Fi (LAN) to the selected Windows host.
+final class StreamClient {
+    private let networkQueue = DispatchQueue(label: "com.miller.display.network", qos: .userInteractive)
+    private let decoder = H264HardwareDecoder()
+
+    private weak var state: ConnectionState?
+    private weak var renderer: MetalVideoRenderer?
+
+    private var listener: NWListener?
+    private var activeConnection: NWConnection?
+    private var activeTransport: TransportKind?
+    private var frameBuffer = PacketFrameBuffer()
+    private var pingTimer: DispatchSourceTimer?
+
+    private let sessionStartNs = DispatchTime.now().uptimeNanoseconds
+    private var lastFrameCount: UInt64 = 0
+    private var bytesInWindow: UInt64 = 0
+    private var framesInWindow: UInt64 = 0
+    private var statsWindowStart = DispatchTime.now().uptimeNanoseconds
+
+    init() {
+        decoder.onKeyframeRequested = { [weak self] in
+            self?.requestKeyframe()
+        }
+    }
+
+    func bind(state: ConnectionState, renderer: MetalVideoRenderer) {
+        self.state = state
+        self.renderer = renderer
+        decoder.onFrameDecoded = { [weak self] pixelBuffer in
+            self?.renderer?.enqueue(pixelBuffer: pixelBuffer)
+            self?.lastFrameCount &+= 1
+        }
+    }
+
+    private func makeTCPParameters() -> NWParameters {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.connectionTimeout = 5
+        let params = NWParameters(tls: nil, tcp: tcp)
+        params.serviceClass = .interactiveVideo
+        return params
+    }
+
+    func startUSBListener(port: UInt16 = MillerWireConstants.defaultTCPPort) {
+        networkQueue.async { [weak self] in
+            guard let self, self.listener == nil else { return }
+            do {
+                guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+                let listener = try NWListener(using: self.makeTCPParameters(), on: nwPort)
+                listener.stateUpdateHandler = { [weak self] newState in
+                    let ready = (newState == .ready)
+                    Task { @MainActor in
+                        self?.state?.isUSBListenerReady = ready
+                    }
+                }
+                listener.newConnectionHandler = { [weak self] conn in
+                    self?.handleIncomingUSBConnection(conn)
+                }
+                listener.start(queue: self.networkQueue)
+                self.listener = listener
+            } catch {
+                Task { @MainActor in
+                    self.state?.isUSBListenerReady = false
+                }
+            }
+        }
+    }
+
+    private func handleIncomingUSBConnection(_ conn: NWConnection) {
+        // USB-C takes priority if a new cable connection arrives while idle or on Wi-Fi
+        if activeConnection != nil && activeTransport == .usb {
+            conn.cancel()
+            return
+        }
+        teardownActiveConnection()
+        activeTransport = .usb
+        attach(connection: conn, transport: .usb, hostLabel: "Windows PC (USB-C)")
+    }
+
+    func connectWiFi(host: String, port: UInt16, profile: DisplayProfile, label: String) {
+        networkQueue.async { [weak self] in
+            guard let self, let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+            self.teardownActiveConnection()
+            Task { @MainActor in
+                self.state?.phase = .connecting(target: label)
+            }
+            let conn = NWConnection(
+                host: NWEndpoint.Host(host),
+                port: nwPort,
+                using: self.makeTCPParameters()
+            )
+            self.activeTransport = .wifi
+            self.attach(connection: conn, transport: .wifi, hostLabel: label, explicitProfile: profile)
+        }
+    }
+
+    func disconnectActive() {
+        networkQueue.async { [weak self] in
+            self?.teardownActiveConnection()
+        }
+    }
+
+    func requestKeyframe() {
+        networkQueue.async { [weak self] in
+            guard let self else { return }
+            let pkt = MillerPacket(msgType: .requestKeyframe, timestampUs: self.monotonicUs())
+            self.send(packet: pkt)
+        }
+    }
+
+    func sendInput(_ event: InputEventPayload) {
+        networkQueue.async { [weak self] in
+            guard let self else { return }
+            let pkt = MillerPacket(
+                msgType: .inputEvent,
+                timestampUs: self.monotonicUs(),
+                payload: event.encode()
+            )
+            self.send(packet: pkt)
+        }
+    }
+
+    private func attach(
+        connection: NWConnection,
+        transport: TransportKind,
+        hostLabel: String,
+        explicitProfile: DisplayProfile? = nil
+    ) {
+        activeConnection = connection
+        frameBuffer.reset()
+        decoder.reset()
+        framesInWindow = 0
+        bytesInWindow = 0
+        statsWindowStart = DispatchTime.now().uptimeNanoseconds
+
+        connection.stateUpdateHandler = { [weak self] newState in
+            guard let self else { return }
+            switch newState {
+            case .ready:
+                let profile = explicitProfile ?? self.readCurrentProfile()
+                self.sendHello(profile: profile)
+                self.startPingTimer()
+                self.receiveNext(on: connection)
+                Task { @MainActor in
+                    self.state?.phase = .connected(transport: transport, hostLabel: hostLabel)
+                }
+            case .failed(let error):
+                self.teardownActiveConnection()
+                Task { @MainActor in
+                    self.state?.streamConfig = nil
+                    self.state?.phase = .failed(message: "接続に失敗しました: \(error.localizedDescription)")
+                }
+            case .cancelled:
+                break
+            default:
+                break
+            }
+        }
+        connection.start(queue: networkQueue)
+    }
+
+    private func readCurrentProfile() -> DisplayProfile {
+        var profile = DisplayProfile.native
+        let sem = DispatchSemaphore(value: 0)
+        Task { @MainActor in
+            if let s = self.state {
+                profile = s.selectedProfile
+            }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 0.1)
+        return profile
+    }
+
+    private func teardownActiveConnection() {
+        pingTimer?.cancel()
+        pingTimer = nil
+        if let conn = activeConnection {
+            conn.stateUpdateHandler = nil
+            conn.cancel()
+        }
+        activeConnection = nil
+        activeTransport = nil
+        frameBuffer.reset()
+        decoder.reset()
+    }
+
+    private func sendHello(profile: DisplayProfile) {
+        let deviceName = UIDevice.current.name
+        let hello = HelloPayload(
+            width: profile.width,
+            height: profile.height,
+            fps: profile.fps,
+            deviceName: deviceName
+        )
+        if let payload = try? hello.encode() {
+            let pkt = MillerPacket(msgType: .hello, timestampUs: monotonicUs(), payload: payload)
+            send(packet: pkt)
+        }
+    }
+
+    private func startPingTimer() {
+        pingTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: networkQueue)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let ping = MillerPacket(msgType: .ping, timestampUs: self.monotonicUs())
+            self.send(packet: ping)
+        }
+        timer.resume()
+        pingTimer = timer
+    }
+
+    private func send(packet: MillerPacket) {
+        guard let conn = activeConnection, let data = try? packet.encode() else { return }
+        conn.send(content: data, completion: .contentProcessed { _ in })
+    }
+
+    private func receiveNext(on connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, isComplete, error in
+            guard let self, self.activeConnection === connection else { return }
+
+            if let data, !data.isEmpty {
+                self.frameBuffer.append(data)
+                do {
+                    while let pkt = try self.frameBuffer.nextPacket() {
+                        self.handlePacket(pkt)
+                    }
+                } catch {
+                    self.teardownActiveConnection()
+                    Task { @MainActor in
+                        self.state?.streamConfig = nil
+                        self.state?.phase = .failed(message: "プロトコルエラーで切断しました。")
+                    }
+                    return
+                }
+            }
+
+            if isComplete || error != nil {
+                self.teardownActiveConnection()
+                Task { @MainActor in
+                    self.state?.streamConfig = nil
+                    self.state?.phase = .idle
+                }
+                return
+            }
+
+            self.receiveNext(on: connection)
+        }
+    }
+
+    private func handlePacket(_ packet: MillerPacket) {
+        switch packet.msgType {
+        case .streamConfig:
+            if let cfg = try? StreamConfigPayload.decode(from: packet.payload) {
+                renderer?.setVideoSize(CGSize(width: CGFloat(cfg.width), height: CGFloat(cfg.height)))
+                Task { @MainActor in
+                    self.state?.streamConfig = cfg
+                }
+            }
+        case .videoFrame:
+            bytesInWindow &+= UInt64(packet.payload.count)
+            framesInWindow &+= 1
+            decoder.decode(annexB: packet.payload, timestampUs: packet.timestampUs)
+            updateStatsIfNeeded()
+        case .ping:
+            let pong = MillerPacket(msgType: .pong, timestampUs: packet.timestampUs)
+            send(packet: pong)
+        case .pong:
+            let nowUs = monotonicUs()
+            if nowUs >= packet.timestampUs {
+                let rtt = Double(nowUs - packet.timestampUs) / 1000.0
+                Task { @MainActor in
+                    self.state?.rttMs = rtt
+                }
+            }
+        case .hello, .inputEvent, .requestKeyframe:
+            break
+        }
+    }
+
+    private func updateStatsIfNeeded() {
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let elapsedSec = Double(nowNs - statsWindowStart) / 1_000_000_000.0
+        guard elapsedSec >= 1.0 else { return }
+
+        let fps = Double(framesInWindow) / elapsedSec
+        let mbps = (Double(bytesInWindow) * 8.0) / (elapsedSec * 1_000_000.0)
+        let decoded = lastFrameCount
+
+        framesInWindow = 0
+        bytesInWindow = 0
+        statsWindowStart = nowNs
+
+        Task { @MainActor in
+            self.state?.fps = fps
+            self.state?.bitrateMbps = mbps
+            self.state?.decodedFrames = decoded
+        }
+    }
+
+    private func monotonicUs() -> UInt64 {
+        (DispatchTime.now().uptimeNanoseconds - sessionStartNs) / 1_000
+    }
+}

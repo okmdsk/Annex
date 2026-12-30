@@ -49,16 +49,39 @@ final class StreamClient {
         return params
     }
 
+    private func makeUSBListenerParameters(port: NWEndpoint.Port) -> NWParameters {
+        let params = makeTCPParameters()
+        params.allowLocalEndpointReuse = true
+        params.acceptLocalOnly = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(
+            host: .ipv4(.loopback),
+            port: port
+        )
+        return params
+    }
+
     func startUSBListener(port: UInt16 = MillerWireConstants.defaultTCPPort) {
         networkQueue.async { [weak self] in
             guard let self, self.listener == nil else { return }
             do {
                 guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
-                let listener = try NWListener(using: self.makeTCPParameters(), on: nwPort)
+                let params = self.makeUSBListenerParameters(port: nwPort)
+                let listener = try NWListener(using: params)
                 listener.stateUpdateHandler = { [weak self] newState in
-                    let ready = (newState == .ready)
-                    Task { @MainActor in
-                        self?.state?.isUSBListenerReady = ready
+                    switch newState {
+                    case .ready:
+                        Task { @MainActor in
+                            self?.state?.isUSBListenerReady = true
+                        }
+                    case .failed, .cancelled:
+                        self?.listener = nil
+                        Task { @MainActor in
+                            self?.state?.isUSBListenerReady = false
+                        }
+                    default:
+                        Task { @MainActor in
+                            self?.state?.isUSBListenerReady = false
+                        }
                     }
                 }
                 listener.newConnectionHandler = { [weak self] conn in

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var state: ConnectionState
+    private let appVersion = AppVersion.current
 
     var body: some View {
         Group {
@@ -50,6 +51,17 @@ struct ContentView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Miller")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Text(appVersion.displayString)
+                        .font(.caption.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.16), in: Capsule())
+                        .accessibilityLabel("アプリバージョン \(appVersion.displayString)")
+                }
+            }
         }
     }
 

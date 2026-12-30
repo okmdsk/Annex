@@ -156,4 +156,35 @@ struct MillerCoreTests {
         #expect(DiscoveryMessage.parse("OTHER|v1|HOST|9876|2360x1640@60") == nil)
         #expect(DiscoveryMessage.parse("MILLER_HOST|v1|HOST|0|2360x1640@60") == nil)
     }
+
+    @Test("AppVersion formatting and fallbacks")
+    func appVersionFormattingAndFallbacks() {
+        let v = AppVersion(infoDictionary: [
+            "CFBundleShortVersionString": "0.1.1",
+            "CFBundleVersion": "2",
+        ])
+        #expect(v.marketingVersion == "0.1.1")
+        #expect(v.buildNumber == "2")
+        #expect(v.displayString == "v0.1.1 (2)")
+        #expect(v.shortString == "v0.1.1")
+
+        let trimmed = AppVersion(infoDictionary: [
+            "CFBundleShortVersionString": " 1.2.3 ",
+            "CFBundleVersion": " 42 ",
+        ])
+        #expect(trimmed.marketingVersion == "1.2.3")
+        #expect(trimmed.buildNumber == "42")
+        #expect(trimmed.displayString == "v1.2.3 (42)")
+
+        let empty = AppVersion(infoDictionary: [
+            "CFBundleShortVersionString": "   ",
+            "CFBundleVersion": "",
+        ])
+        #expect(empty.displayString == "v0.0.0 (0)")
+
+        let missing = AppVersion(infoDictionary: nil)
+        #expect(missing.marketingVersion == "0.0.0")
+        #expect(missing.buildNumber == "0")
+        #expect(missing.displayString == "v0.0.0 (0)")
+    }
 }

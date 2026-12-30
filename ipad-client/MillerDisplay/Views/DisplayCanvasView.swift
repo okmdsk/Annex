@@ -4,6 +4,7 @@ import SwiftUI
 struct DisplayCanvasView: View {
     @EnvironmentObject private var state: ConnectionState
     @State private var hudExpanded = false
+    private let appVersion = AppVersion.current
 
     private var videoSize: CGSize {
         if let cfg = state.streamConfig {
@@ -59,6 +60,10 @@ struct DisplayCanvasView: View {
                     Text(String(format: "%.1f ms", state.rttMs))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(state.rttMs < 15 ? .green : (state.rttMs < 35 ? .yellow : .orange))
+
+                    Text(appVersion.displayString)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
 
                     Divider().frame(height: 16)
 

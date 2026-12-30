@@ -8,7 +8,7 @@ use crate::protocol::{
     VIDEO_FLAG_HAS_SPS_PPS, VIDEO_FLAG_KEYFRAME,
 };
 use anyhow::{Context, Result};
-use std::io::BufWriter;
+use std::io::Write;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,10 +37,7 @@ pub fn run_session(
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
 
     let mut read_stream = stream.try_clone().context("cloning TCP stream for reader")?;
-    let writer = Arc::new(Mutex::new(BufWriter::with_capacity(
-        256 * 1024,
-        stream,
-    )));
+    let writer = Arc::new(Mutex::new(stream));
     let session_start = Instant::now();
 
     // 1. Receive Hello from iPad client
@@ -96,7 +93,18 @@ pub fn run_session(
         active_monitor.height,
     )?;
     let (mut enc_w, mut enc_h) = capturer.output_size();
+    #[cfg(windows)]
+    let mut encoder = H264Encoder::new_with_d3d11(
+        enc_w,
+        enc_h,
+        target_fps as u32,
+        opts.bitrate_kbps,
+        Some(capturer.d3d11_device()),
+    )?;
+    #[cfg(not(windows))]
     let mut encoder = H264Encoder::new(enc_w, enc_h, target_fps as u32, opts.bitrate_kbps)?;
+    #[cfg(windows)]
+    let mut use_gpu_pipeline = encoder.is_gpu_input();
 
     // 3. Send StreamConfig back to client
     let send_stream_config = |w_px: u32, h_px: u32, mon: &MonitorInfo| -> Result<()> {
@@ -192,36 +200,67 @@ pub fn run_session(
             reader_alive.store(false, Ordering::Release);
         })?;
 
-    // 5. Capture -> Encode -> Send loop with drift-compensated pacing
+    // 5. Low-latency Capture -> Encode -> Direct TCP Send loop
+    //    - Pace BEFORE capture (never sleep on an already-captured frame)
+    //    - Use GPU zero-copy D3D11 VideoProcessor -> IMFDXGIDeviceManager when available
     let frame_interval = Duration::from_secs_f64(1.0 / (target_fps as f64));
-    let mut next_tick = Instant::now();
+    let mut last_frame_sent = Instant::now() - frame_interval;
     let mut nv12_buf = Vec::new();
+    let mut tx_buf = Vec::with_capacity(256 * 1024);
     let mut sent_frames = 0u64;
     let mut sent_bytes = 0u64;
     let mut encode_ms_sum = 0.0f64;
     let mut stats_at = Instant::now();
 
     while session_alive.load(Ordering::Relaxed) && !global_shutdown.load(Ordering::Relaxed) {
-        let now = Instant::now();
-        if now < next_tick {
-            let sleep_for = next_tick - now;
-            if sleep_for > Duration::from_millis(1) {
-                thread::sleep(sleep_for);
+        // Pace BEFORE acquiring the next frame so captured frames are encoded & sent with 0ms wait
+        let since_last = last_frame_sent.elapsed();
+        if since_last < frame_interval {
+            let rem = frame_interval - since_last;
+            if rem > Duration::from_millis(1) {
+                thread::sleep(rem - Duration::from_millis(1));
             }
         }
-        next_tick += frame_interval;
-        if next_tick + frame_interval < Instant::now() {
-            // Re-sync after stalls instead of bursting catch-up frames
-            next_tick = Instant::now() + frame_interval;
-        }
 
-        let got_frame = match capturer.capture_nv12(16, &mut nv12_buf) {
+        let force_send = keyframe_requested.load(Ordering::Acquire);
+
+        #[cfg(windows)]
+        let gpu_tex = if use_gpu_pipeline {
+            match capturer.capture_gpu_nv12(2, force_send) {
+                Ok(tex_opt) => tex_opt,
+                Err(err) => {
+                    warn!("GPU zero-copy capture failed ({err:#}); falling back to CPU NV12");
+                    use_gpu_pipeline = false;
+                    encoder = H264Encoder::new(enc_w, enc_h, target_fps as u32, opts.bitrate_kbps)?;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+
+        #[cfg(windows)]
+        let got_frame = if use_gpu_pipeline {
+            gpu_tex.is_some()
+        } else {
+            match capturer.capture_nv12(2, force_send, &mut nv12_buf) {
+                Ok(v) => v,
+                Err(err) => {
+                    warn!("capture error: {err}");
+                    continue;
+                }
+            }
+        };
+
+        #[cfg(not(windows))]
+        let got_frame = match capturer.capture_nv12(2, force_send, &mut nv12_buf) {
             Ok(v) => v,
             Err(err) => {
                 warn!("capture error: {err}");
                 continue;
             }
         };
+
         if !got_frame {
             continue;
         }
@@ -233,8 +272,27 @@ pub fn run_session(
                 "[{}] display resolution changed: {}x{} -> {}x{}, reinitializing encoder",
                 opts.transport_label, enc_w, enc_h, cur_w, cur_h
             );
-            match H264Encoder::new(cur_w, cur_h, target_fps as u32, opts.bitrate_kbps) {
+            #[cfg(windows)]
+            let new_enc_res = H264Encoder::new_with_d3d11(
+                cur_w,
+                cur_h,
+                target_fps as u32,
+                opts.bitrate_kbps,
+                if use_gpu_pipeline {
+                    Some(capturer.d3d11_device())
+                } else {
+                    None
+                },
+            );
+            #[cfg(not(windows))]
+            let new_enc_res = H264Encoder::new(cur_w, cur_h, target_fps as u32, opts.bitrate_kbps);
+
+            match new_enc_res {
                 Ok(new_enc) => {
+                    #[cfg(windows)]
+                    {
+                        use_gpu_pipeline = new_enc.is_gpu_input();
+                    }
                     encoder = new_enc;
                     enc_w = cur_w;
                     enc_h = cur_h;
@@ -259,6 +317,28 @@ pub fn run_session(
         let ts_100ns = (ts_us as i64).saturating_mul(10);
 
         let enc_start = Instant::now();
+        #[cfg(windows)]
+        let encoded = if let Some(ref tex) = gpu_tex {
+            match encoder.encode_d3d11_texture(tex, ts_100ns, force_idr) {
+                Ok(v) => v,
+                Err(err) => {
+                    warn!("GPU encode error ({err:#}); falling back to CPU NV12");
+                    use_gpu_pipeline = false;
+                    encoder = H264Encoder::new(enc_w, enc_h, target_fps as u32, opts.bitrate_kbps)?;
+                    keyframe_requested.store(true, Ordering::Release);
+                    continue;
+                }
+            }
+        } else {
+            match encoder.encode_nv12(&nv12_buf, ts_100ns, force_idr) {
+                Ok(v) => v,
+                Err(err) => {
+                    warn!("encode error: {err}");
+                    continue;
+                }
+            }
+        };
+        #[cfg(not(windows))]
         let encoded = match encoder.encode_nv12(&nv12_buf, ts_100ns, force_idr) {
             Ok(v) => v,
             Err(err) => {
@@ -278,15 +358,16 @@ pub fn run_session(
             }
             let payload_len = frame.data.len() as u64;
             let pkt = Packet::new(MessageType::VideoFrame, flags, ts_us, frame.data);
-            let write_ok = {
-                use std::io::Write;
+            tx_buf.clear();
+            let write_ok = pkt.write_to(&mut tx_buf).is_ok() && {
                 let mut w = writer.lock().unwrap();
-                pkt.write_to(&mut *w).and_then(|_| Ok(w.flush()?)).is_ok()
+                w.write_all(&tx_buf).is_ok()
             };
             if !write_ok {
                 info!("[{}] client disconnected", opts.transport_label);
                 break;
             }
+            last_frame_sent = Instant::now();
             sent_frames += 1;
             sent_bytes += payload_len;
         }

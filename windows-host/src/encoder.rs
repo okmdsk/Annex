@@ -54,22 +54,26 @@ mod platform {
     use std::mem::ManuallyDrop;
     use tracing::{debug, info, warn};
     use windows::core::{Interface, IUnknown, VARIANT};
+    use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
     use windows::Win32::Media::MediaFoundation::{
         eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High, CLSID_MSH264EncoderMFT,
-        CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
+        CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMeanBitRate,
+        CODECAPI_AVEncCommonQualityVsSpeed, CODECAPI_AVEncCommonRateControlMode,
         CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
-        CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
-        IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, MFCreateMediaType,
+        CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMF2DBuffer,
+        IMFActivate, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType, IMFSample,
+        IMFTransform, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
         MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFShutdown, MFStartup, MFTEnumEx,
         MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
         METransformHaveOutput, METransformNeedInput, MFT_CATEGORY_VIDEO_ENCODER,
         MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_FLUSH,
         MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_STREAMING,
-        MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+        MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
         MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NONE,
-        MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-        MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
-        MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFSTARTUP_FULL,
+        MF_EVENT_FLAG_NO_WAIT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+        MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
+        MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC,
+        MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFSTARTUP_FULL,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER,
@@ -83,6 +87,8 @@ mod platform {
         mft: IMFTransform,
         codec_api: Option<ICodecAPI>,
         event_gen: Option<IMFMediaEventGenerator>,
+        _dxgi_manager: Option<IMFDXGIDeviceManager>,
+        gpu_input_enabled: bool,
         is_async: bool,
         pending_inputs: u32,
         mft_provides_samples: bool,
@@ -96,6 +102,16 @@ mod platform {
 
     impl H264Encoder {
         pub fn new(width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<Self> {
+            Self::new_with_d3d11(width, height, fps, bitrate_kbps, None)
+        }
+
+        pub fn new_with_d3d11(
+            width: u32,
+            height: u32,
+            fps: u32,
+            bitrate_kbps: u32,
+            d3d_device: Option<&ID3D11Device>,
+        ) -> Result<Self> {
             unsafe {
                 MFStartup(MF_VERSION, MFSTARTUP_FULL).context("MFStartup failed")?;
 
@@ -103,8 +119,14 @@ mod platform {
                 info!("selected H.264 encoder: {label}");
 
                 // Check whether MFT is asynchronous (common on NVENC / QuickSync / AMF)
+                // and enable MF_LOW_LATENCY to eliminate internal multi-frame lookahead buffering.
                 let mut is_async = false;
+                let mut d3d11_aware = false;
                 if let Ok(attrs) = mft.GetAttributes() {
+                    let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+                    if let Ok(aware) = attrs.GetUINT32(&MF_SA_D3D11_AWARE) {
+                        d3d11_aware = aware != 0;
+                    }
                     if let Ok(async_flag) = attrs.GetUINT32(&MF_TRANSFORM_ASYNC) {
                         if async_flag != 0 {
                             is_async = true;
@@ -112,6 +134,34 @@ mod platform {
                                 .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
                                 .context("failed to unlock async hardware MFT")?;
                             debug!("unlocked async hardware MFT");
+                        }
+                    }
+                }
+
+                // Attach D3D11 device manager for zero-copy GPU NV12 input when supported
+                let mut dxgi_manager: Option<IMFDXGIDeviceManager> = None;
+                let mut gpu_input_enabled = false;
+                if d3d11_aware {
+                    if let Some(dev) = d3d_device {
+                        let mut reset_token = 0u32;
+                        let mut mgr: Option<IMFDXGIDeviceManager> = None;
+                        if MFCreateDXGIDeviceManager(&mut reset_token, &mut mgr).is_ok() {
+                            if let Some(mgr) = mgr {
+                                if mgr.ResetDevice(dev, reset_token).is_ok()
+                                    && mft
+                                        .ProcessMessage(
+                                            MFT_MESSAGE_SET_D3D_MANAGER,
+                                            mgr.as_raw() as usize,
+                                        )
+                                        .is_ok()
+                                {
+                                    gpu_input_enabled = true;
+                                    dxgi_manager = Some(mgr);
+                                    info!("H.264 encoder GPU zero-copy enabled (IMFDXGIDeviceManager)");
+                                } else {
+                                    warn!("MFT_MESSAGE_SET_D3D_MANAGER failed; using CPU NV12 path");
+                                }
+                            }
                         }
                     }
                 }
@@ -156,6 +206,7 @@ mod platform {
                 let codec_api: Option<ICodecAPI> = mft.cast().ok();
                 if let Some(ref api) = codec_api {
                     let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+                    let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(0u32));
                     let _ = api.SetValue(
                         &CODECAPI_AVEncCommonRateControlMode,
                         &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
@@ -163,6 +214,12 @@ mod platform {
                     let _ = api.SetValue(
                         &CODECAPI_AVEncCommonMeanBitRate,
                         &VARIANT::from(bitrate_bps),
+                    );
+                    // Tight VBV buffer (~2 frames) to prevent burst queuing over USB-C
+                    let vbv_bytes = (bitrate_bps / 8 / 15).max(65_536);
+                    let _ = api.SetValue(
+                        &CODECAPI_AVEncCommonBufferSize,
+                        &VARIANT::from(vbv_bytes),
                     );
                     let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(fps * 2));
                     let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32));
@@ -193,6 +250,8 @@ mod platform {
                     mft,
                     codec_api,
                     event_gen,
+                    _dxgi_manager: dxgi_manager,
+                    gpu_input_enabled,
                     is_async,
                     pending_inputs: 0,
                     mft_provides_samples,
@@ -204,6 +263,10 @@ mod platform {
                     fps,
                 })
             }
+        }
+
+        pub fn is_gpu_input(&self) -> bool {
+            self.gpu_input_enabled
         }
 
         unsafe fn create_encoder_mft() -> Result<(IMFTransform, &'static str)> {
@@ -353,6 +416,11 @@ mod platform {
                                     & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32)
                                     != 0;
                                 self.output_buffer_size = stream_info.cbSize.max(1024 * 1024);
+                                // Async MFTs authorize only ONE ProcessOutput per METransformHaveOutput;
+                                // return Ok(None) so the event loop waits for the next METransformHaveOutput.
+                                if self.is_async {
+                                    return Ok(None);
+                                }
                                 continue;
                             }
                             bail!("ProcessOutput failed: {err}");
@@ -361,6 +429,38 @@ mod platform {
                 }
                 Ok(None)
             }
+        }
+
+        fn build_d3d11_input_sample(
+            &self,
+            tex: &ID3D11Texture2D,
+            timestamp_100ns: i64,
+        ) -> Result<IMFSample> {
+            unsafe {
+                let sample: IMFSample = MFCreateSample()?;
+                let buffer =
+                    MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, tex, 0, false)
+                        .context("MFCreateDXGISurfaceBuffer failed")?;
+                if let Ok(buf2d) = buffer.cast::<IMF2DBuffer>() {
+                    if let Ok(len) = buf2d.GetContiguousLength() {
+                        let _ = buffer.SetCurrentLength(len);
+                    }
+                }
+                sample.AddBuffer(&buffer)?;
+                sample.SetSampleTime(timestamp_100ns)?;
+                sample.SetSampleDuration((10_000_000i64) / (self.fps.max(1) as i64))?;
+                Ok(sample)
+            }
+        }
+
+        pub fn encode_d3d11_texture(
+            &mut self,
+            tex: &ID3D11Texture2D,
+            timestamp_100ns: i64,
+            force_keyframe: bool,
+        ) -> Result<Option<EncodedFrame>> {
+            let sample = self.build_d3d11_input_sample(tex, timestamp_100ns)?;
+            self.encode_sample(sample, force_keyframe)
         }
 
         pub fn encode_nv12(
@@ -377,7 +477,15 @@ mod platform {
                     expected
                 );
             }
+            let sample = self.build_input_sample(nv12_data, timestamp_100ns)?;
+            self.encode_sample(sample, force_keyframe)
+        }
 
+        fn encode_sample(
+            &mut self,
+            sample: IMFSample,
+            force_keyframe: bool,
+        ) -> Result<Option<EncodedFrame>> {
             if force_keyframe {
                 if let Some(ref api) = self.codec_api {
                     unsafe {
@@ -385,8 +493,6 @@ mod platform {
                     }
                 }
             }
-
-            let sample = self.build_input_sample(nv12_data, timestamp_100ns)?;
 
             if self.is_async {
                 let Some(eg) = self.event_gen.clone() else {

@@ -280,61 +280,86 @@ mod platform {
             }
         }
 
-        fn drain_output(&self) -> Result<Option<EncodedFrame>> {
+        fn drain_output(&mut self) -> Result<Option<EncodedFrame>> {
             unsafe {
-                let mut out_bufs = [MFT_OUTPUT_DATA_BUFFER {
-                    dwStreamID: self.output_stream_id,
-                    pSample: ManuallyDrop::new(None),
-                    dwStatus: 0,
-                    pEvents: ManuallyDrop::new(None),
-                }];
+                for _attempt in 0..2 {
+                    let mut out_bufs = [MFT_OUTPUT_DATA_BUFFER {
+                        dwStreamID: self.output_stream_id,
+                        pSample: ManuallyDrop::new(None),
+                        dwStatus: 0,
+                        pEvents: ManuallyDrop::new(None),
+                    }];
 
-                if !self.mft_provides_samples {
-                    let sample: IMFSample = MFCreateSample()?;
-                    let mem = MFCreateMemoryBuffer(self.output_buffer_size)?;
-                    sample.AddBuffer(&mem)?;
-                    out_bufs[0].pSample = ManuallyDrop::new(Some(sample));
-                }
-
-                let mut status = 0u32;
-                let res = self.mft.ProcessOutput(0, &mut out_bufs, &mut status);
-
-                // Retrieve and drop any COM references returned inside ManuallyDrop
-                let sample_opt = ManuallyDrop::take(&mut out_bufs[0].pSample);
-                let _events_opt = ManuallyDrop::take(&mut out_bufs[0].pEvents);
-
-                match res {
-                    Ok(()) => {
-                        let Some(sample) = sample_opt else {
-                            return Ok(None);
-                        };
-                        let buf = sample.ConvertToContiguousBuffer()?;
-                        let mut ptr: *mut u8 = std::ptr::null_mut();
-                        let mut max_len = 0u32;
-                        let mut cur_len = 0u32;
-                        buf.Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))?;
-                        let data = std::slice::from_raw_parts(ptr, cur_len as usize).to_vec();
-                        buf.Unlock()?;
-
-                        if data.is_empty() {
-                            return Ok(None);
-                        }
-                        let (is_keyframe, has_sps_pps) = scan_annexb_flags(&data);
-                        Ok(Some(EncodedFrame {
-                            data,
-                            is_keyframe,
-                            has_sps_pps,
-                        }))
+                    if !self.mft_provides_samples {
+                        let sample: IMFSample = MFCreateSample()?;
+                        let mem = MFCreateMemoryBuffer(self.output_buffer_size)?;
+                        sample.AddBuffer(&mem)?;
+                        out_bufs[0].pSample = ManuallyDrop::new(Some(sample));
                     }
-                    Err(err) => {
-                        // MF_E_TRANSFORM_NEED_MORE_INPUT = 0xC00D6D72
-                        if err.code().0 as u32 == 0xC00D6D72 {
-                            Ok(None)
-                        } else {
-                            bail!("ProcessOutput failed: {err}")
+
+                    let mut status = 0u32;
+                    let res = self.mft.ProcessOutput(0, &mut out_bufs, &mut status);
+
+                    // Retrieve and drop any COM references returned inside ManuallyDrop
+                    let sample_opt = ManuallyDrop::take(&mut out_bufs[0].pSample);
+                    let _events_opt = ManuallyDrop::take(&mut out_bufs[0].pEvents);
+
+                    match res {
+                        Ok(()) => {
+                            let Some(sample) = sample_opt else {
+                                return Ok(None);
+                            };
+                            let buf = sample.ConvertToContiguousBuffer()?;
+                            let mut ptr: *mut u8 = std::ptr::null_mut();
+                            let mut max_len = 0u32;
+                            let mut cur_len = 0u32;
+                            buf.Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))?;
+                            let data = std::slice::from_raw_parts(ptr, cur_len as usize).to_vec();
+                            buf.Unlock()?;
+
+                            if data.is_empty() {
+                                return Ok(None);
+                            }
+                            let (is_keyframe, has_sps_pps) = scan_annexb_flags(&data);
+                            return Ok(Some(EncodedFrame {
+                                data,
+                                is_keyframe,
+                                has_sps_pps,
+                            }));
+                        }
+                        Err(err) => {
+                            let code = err.code().0 as u32;
+                            // MF_E_TRANSFORM_NEED_MORE_INPUT = 0xC00D6D72
+                            if code == 0xC00D6D72 {
+                                return Ok(None);
+                            }
+                            // MF_E_TRANSFORM_STREAM_CHANGE = 0xC00D6D61
+                            // Hardware MFTs (e.g. Intel QuickSync) emit this on the first frame
+                            // to signal updated output media type (SPS/PPS / stride / buffer size).
+                            if code == 0xC00D6D61 {
+                                debug!("H.264 MFT signaled stream change; renegotiating output type");
+                                let new_out_type = self
+                                    .mft
+                                    .GetOutputAvailableType(self.output_stream_id, 0)
+                                    .context("GetOutputAvailableType after stream change failed")?;
+                                self.mft
+                                    .SetOutputType(self.output_stream_id, &new_out_type, 0)
+                                    .context("SetOutputType after stream change failed")?;
+                                let stream_info = self
+                                    .mft
+                                    .GetOutputStreamInfo(self.output_stream_id)
+                                    .context("GetOutputStreamInfo after stream change failed")?;
+                                self.mft_provides_samples = (stream_info.dwFlags
+                                    & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32)
+                                    != 0;
+                                self.output_buffer_size = stream_info.cbSize.max(1024 * 1024);
+                                continue;
+                            }
+                            bail!("ProcessOutput failed: {err}");
                         }
                     }
                 }
+                Ok(None)
             }
         }
 
@@ -364,7 +389,7 @@ mod platform {
             let sample = self.build_input_sample(nv12_data, timestamp_100ns)?;
 
             if self.is_async {
-                let Some(ref eg) = self.event_gen else {
+                let Some(eg) = self.event_gen.clone() else {
                     bail!("async MFT missing IMFMediaEventGenerator");
                 };
 

@@ -4,6 +4,7 @@ mod encoder;
 mod input;
 mod protocol;
 mod session;
+mod tray;
 mod usbmux;
 
 use anyhow::{bail, Result};
@@ -57,6 +58,10 @@ struct Cli {
     /// Disable remote touch/mouse input injection from iPad
     #[arg(long)]
     no_input: bool,
+
+    /// Run silently in the Windows system tray (hide console window, log to file)
+    #[arg(long)]
+    tray: bool,
 }
 
 enum IncomingClient {
@@ -91,16 +96,44 @@ fn init_com() {
     }
 }
 
+fn default_log_path() -> std::path::PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = base.join("Miller");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("miller-host.log")
+}
+
+fn init_logging(tray_mode: bool) -> std::path::PathBuf {
+    let log_path = default_log_path();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+
+    if tray_mode {
+        if let Ok(file) = std::fs::File::create(&log_path) {
+            tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .init();
+            return log_path;
+        }
+    }
+
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+    log_path
+}
+
 fn main() -> Result<()> {
     init_com();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
     let cli = Cli::parse();
+
+    if cli.tray {
+        tray::hide_console_window();
+    }
+    let log_path = init_logging(cli.tray);
+
     let monitors = enumerate_monitors()?;
 
     if cli.list_monitors {
@@ -122,6 +155,11 @@ fn main() -> Result<()> {
     );
 
     let shutdown = Arc::new(AtomicBool::new(false));
+    let _tray_handle = if cli.tray {
+        Some(tray::spawn_tray(Arc::clone(&shutdown), log_path))
+    } else {
+        None
+    };
     let (tx, rx) = std::sync::mpsc::channel::<IncomingClient>();
 
     // Optional Wi-Fi listener + UDP LAN discovery broadcaster
@@ -221,6 +259,7 @@ fn main() -> Result<()> {
         };
 
         active_session.store(true, Ordering::Release);
+        tray::update_status(&format!("Miller Display Host — {label} 接続中"));
         let opts = SessionOptions {
             monitor: monitor.clone(),
             fps: cli.fps,
@@ -232,6 +271,7 @@ fn main() -> Result<()> {
             warn!("[{label}] session ended with error: {err:#}");
         }
         active_session.store(false, Ordering::Release);
+        tray::update_status("Miller Display Host — 待機中");
         info!("ready for next connection...");
     }
 

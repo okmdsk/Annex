@@ -122,7 +122,7 @@ mod platform {
     use super::{bgra_to_nv12_bt709, even_dim, MonitorInfo};
     use anyhow::{bail, Context, Result};
     use tracing::{info, warn};
-    use windows::core::Interface;
+    use windows::core::{Interface, PCWSTR};
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
     use windows::Win32::Graphics::Direct3D11::{
@@ -137,6 +137,79 @@ mod platform {
         DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR,
         DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
     };
+    use windows::Win32::Graphics::Gdi::{
+        ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_UPDATEREGISTRY, DEVMODEW,
+        DISP_CHANGE_SUCCESSFUL, ENUM_DISPLAY_SETTINGS_MODE,
+    };
+
+    /// Attempts to change the Windows display resolution of `device_name` (e.g. `\\.\DISPLAY5`)
+    /// to `(width, height)` (preferring `fps` Hz). Returns `true` if Windows accepted the change.
+    pub fn set_monitor_resolution(device_name: &str, width: u32, height: u32, fps: u32) -> bool {
+        let wide: Vec<u16> = device_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut exact_match: Option<DEVMODEW> = None;
+        let mut size_match: Option<DEVMODEW> = None;
+
+        unsafe {
+            let mut mode_idx = 0u32;
+            loop {
+                let mut dm = DEVMODEW {
+                    dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                    ..Default::default()
+                };
+                if !EnumDisplaySettingsW(
+                    PCWSTR(wide.as_ptr()),
+                    ENUM_DISPLAY_SETTINGS_MODE(mode_idx),
+                    &mut dm,
+                )
+                .as_bool()
+                {
+                    break;
+                }
+                if dm.dmPelsWidth == width && dm.dmPelsHeight == height {
+                    if dm.dmDisplayFrequency == fps {
+                        exact_match = Some(dm);
+                        break;
+                    }
+                    if size_match.is_none() {
+                        size_match = Some(dm);
+                    }
+                }
+                mode_idx += 1;
+            }
+
+            let Some(chosen) = exact_match.or(size_match) else {
+                warn!(
+                    "display {} does not expose mode {}x{} (check vdd_settings.xml)",
+                    device_name, width, height
+                );
+                return false;
+            };
+
+            let res = ChangeDisplaySettingsExW(
+                PCWSTR(wide.as_ptr()),
+                Some(&chosen),
+                None,
+                CDS_UPDATEREGISTRY,
+                None,
+            );
+            if res == DISP_CHANGE_SUCCESSFUL {
+                info!(
+                    "switched display {} resolution to {}x{} @ {}Hz",
+                    device_name, chosen.dmPelsWidth, chosen.dmPelsHeight, chosen.dmDisplayFrequency
+                );
+                true
+            } else {
+                warn!(
+                    "ChangeDisplaySettingsExW({}, {}x{}) failed with code {}",
+                    device_name, width, height, res.0
+                );
+                false
+            }
+        }
+    }
 
     pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
         let mut monitors = Vec::new();
@@ -296,11 +369,22 @@ mod platform {
 
         fn recreate_duplication(&mut self) -> Result<()> {
             warn!("recreating DXGI desktop duplication after access loss");
+            if let Ok(monitors) = enumerate_monitors() {
+                if let Some(updated) = monitors
+                    .into_iter()
+                    .find(|m| m.name == self.monitor.name || m.index == self.monitor.index)
+                {
+                    self.monitor = updated;
+                    self.dst_width = even_dim(self.monitor.width);
+                    self.dst_height = even_dim(self.monitor.height);
+                }
+            }
             let (device, context, duplication) = Self::init_dxgi(&self.monitor)?;
             self.device = device;
             self.context = context;
             self.duplication = duplication;
             self.staging = None;
+            self.has_frame = false;
             Ok(())
         }
 
@@ -550,8 +634,20 @@ mod platform {
                         }
                         self.context.Unmap(&staging, 0);
                     }
-                    self.monitor.width = desc.Width;
-                    self.monitor.height = desc.Height;
+                    if self.monitor.width != desc.Width || self.monitor.height != desc.Height {
+                        self.monitor.width = desc.Width;
+                        self.monitor.height = desc.Height;
+                        self.dst_width = even_dim(desc.Width);
+                        self.dst_height = even_dim(desc.Height);
+                        if let Ok(monitors) = enumerate_monitors() {
+                            if let Some(updated) = monitors
+                                .into_iter()
+                                .find(|m| m.name == self.monitor.name)
+                            {
+                                self.monitor = updated;
+                            }
+                        }
+                    }
                     self.has_frame = true;
                 }
 
@@ -593,6 +689,10 @@ mod platform {
         bail!("DXGI monitor enumeration is only supported on Windows")
     }
 
+    pub fn set_monitor_resolution(_device_name: &str, _width: u32, _height: u32, _fps: u32) -> bool {
+        false
+    }
+
     pub struct DesktopCapturer;
 
     impl DesktopCapturer {
@@ -614,7 +714,7 @@ mod platform {
     }
 }
 
-pub use platform::{enumerate_monitors, DesktopCapturer};
+pub use platform::{enumerate_monitors, set_monitor_resolution, DesktopCapturer};
 
 #[cfg(test)]
 mod tests {

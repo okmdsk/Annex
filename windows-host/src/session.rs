@@ -1,6 +1,6 @@
 //! Runs a single MillerWire v1 streaming session over USB-C (`usbmuxd`) or Wi-Fi TCP.
 
-use crate::capture::{DesktopCapturer, MonitorInfo};
+use crate::capture::{enumerate_monitors, set_monitor_resolution, DesktopCapturer, MonitorInfo};
 use crate::encoder::H264Encoder;
 use crate::input::InputInjector;
 use crate::protocol::{
@@ -55,45 +55,73 @@ pub fn run_session(
         opts.transport_label, hello.device_name, hello.width, hello.height, hello.fps
     );
 
-    // 2. Initialize DXGI capture & H.264 encoder
-    let req_w = if hello.width > 0 {
-        hello.width as u32
-    } else {
-        opts.monitor.width
-    };
-    let req_h = if hello.height > 0 {
-        hello.height as u32
-    } else {
-        opts.monitor.height
-    };
+    // 2. Refresh current monitor state, apply iPad's requested resolution to virtual
+    //    (non-primary) display if available, then initialize DXGI capture & H.264 encoder
     let target_fps = if opts.fps > 0 { opts.fps } else { hello.fps.max(30) };
+    let mut active_monitor = enumerate_monitors()
+        .ok()
+        .and_then(|mons| {
+            mons.into_iter()
+                .find(|m| m.name == opts.monitor.name || m.index == opts.monitor.index)
+        })
+        .unwrap_or_else(|| opts.monitor.clone());
 
-    let mut capturer = DesktopCapturer::new(opts.monitor.clone(), req_w, req_h)?;
-    let (out_w, out_h) = capturer.output_size();
-    let mut encoder = H264Encoder::new(out_w, out_h, target_fps as u32, opts.bitrate_kbps)?;
+    if !active_monitor.is_primary
+        && hello.width > 0
+        && hello.height > 0
+        && (hello.width as u32 != active_monitor.width
+            || hello.height as u32 != active_monitor.height)
+    {
+        if set_monitor_resolution(
+            &active_monitor.name,
+            hello.width as u32,
+            hello.height as u32,
+            target_fps as u32,
+        ) {
+            thread::sleep(Duration::from_millis(150));
+            if let Ok(monitors) = enumerate_monitors() {
+                if let Some(updated) = monitors
+                    .into_iter()
+                    .find(|m| m.name == active_monitor.name)
+                {
+                    active_monitor = updated;
+                }
+            }
+        }
+    }
+
+    let mut capturer = DesktopCapturer::new(
+        active_monitor.clone(),
+        active_monitor.width,
+        active_monitor.height,
+    )?;
+    let (mut enc_w, mut enc_h) = capturer.output_size();
+    let mut encoder = H264Encoder::new(enc_w, enc_h, target_fps as u32, opts.bitrate_kbps)?;
 
     // 3. Send StreamConfig back to client
-    let cfg = StreamConfigPayload {
-        width: out_w as u16,
-        height: out_h as u16,
-        fps: target_fps,
-        codec: CODEC_H264_ANNEXB,
-        bitrate_kbps: opts.bitrate_kbps,
-        monitor_index: opts.monitor.index as u8,
-        monitor_name: opts.monitor.name.clone(),
-    };
-    let cfg_pkt = Packet::new(
-        MessageType::StreamConfig,
-        0,
-        monotonic_us(session_start),
-        cfg.encode()?,
-    );
-    {
+    let send_stream_config = |w_px: u32, h_px: u32, mon: &MonitorInfo| -> Result<()> {
+        let cfg = StreamConfigPayload {
+            width: w_px as u16,
+            height: h_px as u16,
+            fps: target_fps,
+            codec: CODEC_H264_ANNEXB,
+            bitrate_kbps: opts.bitrate_kbps,
+            monitor_index: mon.index as u8,
+            monitor_name: mon.name.clone(),
+        };
+        let cfg_pkt = Packet::new(
+            MessageType::StreamConfig,
+            0,
+            monotonic_us(session_start),
+            cfg.encode()?,
+        );
         use std::io::Write;
         let mut w = writer.lock().unwrap();
         cfg_pkt.write_to(&mut *w)?;
         w.flush()?;
-    }
+        Ok(())
+    };
+    send_stream_config(enc_w, enc_h, capturer.monitor())?;
 
     // 4. Spawn input & control reader thread
     let session_alive = Arc::new(AtomicBool::new(true));
@@ -103,7 +131,8 @@ pub fn run_session(
     let reader_shutdown = Arc::clone(&global_shutdown);
     let reader_kf = Arc::clone(&keyframe_requested);
     let reader_writer = Arc::clone(&writer);
-    let injector = InputInjector::new(capturer.monitor().rect());
+    let injector = Arc::new(Mutex::new(InputInjector::new(capturer.monitor().rect())));
+    let reader_injector = Arc::clone(&injector);
     let enable_input = opts.enable_input;
 
     read_stream.set_read_timeout(Some(Duration::from_millis(250)))?;
@@ -137,8 +166,10 @@ pub fn run_session(
                     MessageType::InputEvent => {
                         if enable_input {
                             if let Ok(ev) = InputEventPayload::decode(&pkt.payload) {
-                                if let Err(err) = injector.inject(ev) {
-                                    warn!("input injection error: {err}");
+                                if let Ok(inj) = reader_injector.lock() {
+                                    if let Err(err) = inj.inject(ev) {
+                                        warn!("input injection error: {err}");
+                                    }
                                 }
                             }
                         }
@@ -195,6 +226,34 @@ pub fn run_session(
             continue;
         }
 
+        // If Windows Display Settings changed the monitor resolution, reinitialize encoder & notify iPad
+        let (cur_w, cur_h) = capturer.output_size();
+        if cur_w != enc_w || cur_h != enc_h {
+            info!(
+                "[{}] display resolution changed: {}x{} -> {}x{}, reinitializing encoder",
+                opts.transport_label, enc_w, enc_h, cur_w, cur_h
+            );
+            match H264Encoder::new(cur_w, cur_h, target_fps as u32, opts.bitrate_kbps) {
+                Ok(new_enc) => {
+                    encoder = new_enc;
+                    enc_w = cur_w;
+                    enc_h = cur_h;
+                    if let Ok(mut inj) = injector.lock() {
+                        inj.update_rect(capturer.monitor().rect());
+                    }
+                    if let Err(err) = send_stream_config(enc_w, enc_h, capturer.monitor()) {
+                        warn!("failed to send updated StreamConfig: {err}");
+                        break;
+                    }
+                    keyframe_requested.store(true, Ordering::Release);
+                }
+                Err(err) => {
+                    warn!("failed to reinitialize encoder for {}x{}: {err}", cur_w, cur_h);
+                    continue;
+                }
+            }
+        }
+
         let force_idr = keyframe_requested.swap(false, Ordering::AcqRel);
         let ts_us = monotonic_us(session_start);
         let ts_100ns = (ts_us as i64).saturating_mul(10);
@@ -241,7 +300,7 @@ pub fn run_session(
             } else {
                 0.0
             };
-            info!(
+            debug!(
                 "[{}] {:.1} fps | {:.2} Mbps | avg encode {:.2} ms",
                 opts.transport_label, fps, mbps, avg_enc
             );

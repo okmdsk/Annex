@@ -1,19 +1,19 @@
 import Darwin
 import Foundation
-import MillerCore
+import AnnexCore
 
-/// Listens for UDP LAN discovery beacons (`MILLER_HOST|v1|...`) on port 9877.
+/// Listens for UDP LAN discovery beacons (`ANNEX_HOST|v1|...`) on port 9877.
 final class HostDiscovery {
     var onHostsChanged: (([DiscoveredHost]) -> Void)?
 
     private let port: UInt16
-    private let queue = DispatchQueue(label: "com.miller.display.discovery", qos: .utility)
+    private let queue = DispatchQueue(label: "com.annex.display.discovery", qos: .utility)
     private var sock: Int32 = -1
     private var isRunning = false
     private var hosts: [String: DiscoveredHost] = [:]
     private var cleanupTimer: DispatchSourceTimer?
 
-    init(port: UInt16 = MillerWireConstants.defaultDiscoveryPort) {
+    init(port: UInt16 = AnnexWireConstants.defaultDiscoveryPort) {
         self.port = port
     }
 

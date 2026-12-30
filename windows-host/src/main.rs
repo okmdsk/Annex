@@ -29,8 +29,8 @@ enum TransportMode {
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "miller-host",
-    about = "Miller Windows 11 Pro extended display host for iPad Air 11-inch (M4)"
+    name = "annex-host",
+    about = "Annex Windows 11 Pro extended display host for iPad Air 11-inch (M4)"
 )]
 struct Cli {
     /// List all attached monitors and exit
@@ -57,7 +57,7 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = TransportMode::Usb)]
     mode: TransportMode,
 
-    /// PIN required for Wi-Fi connections (or set MILLER_PIN env var; auto-generated 6-digit PIN if omitted)
+    /// PIN required for Wi-Fi connections (or set ANNEX_PIN env var; auto-generated 6-digit PIN if omitted)
     #[arg(long)]
     pin: Option<String>,
 
@@ -101,9 +101,9 @@ fn default_log_path() -> std::path::PathBuf {
     let base = std::env::var("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    let dir = base.join("Miller");
+    let dir = base.join("Annex");
     let _ = std::fs::create_dir_all(&dir);
-    dir.join("miller-host.log")
+    dir.join("annex-host.log")
 }
 
 fn init_logging(tray_mode: bool) -> std::path::PathBuf {
@@ -158,7 +158,7 @@ fn main() -> Result<()> {
     let fixed_pin: Option<String> = cli
         .pin
         .clone()
-        .or_else(|| std::env::var("MILLER_PIN").ok())
+        .or_else(|| std::env::var("ANNEX_PIN").ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     if let Some(ref p) = fixed_pin {
@@ -205,7 +205,7 @@ fn main() -> Result<()> {
         info!("USB-C usbmuxd watcher active (Apple Mobile Device Service 127.0.0.1:27015 -> iPad:{port})");
 
         thread::Builder::new()
-            .name("miller-usb-watch".to_string())
+            .name("annex-usb-watch".to_string())
             .spawn(move || {
                 while !usb_shutdown.load(Ordering::Relaxed) {
                     if !usb_active.load(Ordering::Relaxed) {
@@ -259,7 +259,7 @@ fn main() -> Result<()> {
         };
 
         active_session.store(true, Ordering::Release);
-        tray::update_status(&format!("Miller Display Host — {label} 接続中"));
+        tray::update_status(&format!("Annex Display Host — {label} 接続中"));
         let opts = SessionOptions {
             monitor: monitor.clone(),
             fps: cli.fps,

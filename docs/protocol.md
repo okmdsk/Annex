@@ -1,6 +1,6 @@
-# MillerWire v1 プロトコル仕様
+# AnnexWire v1 プロトコル仕様
 
-Miller は、Windows 11 Pro の拡張ディスプレイ映像を iPad Air 11-inch (M4)（`2360×1640 @ 60Hz`）へ低遅延でストリーミングする独自バイナリプロトコル **MillerWire v1** を使用します。
+Annex は、Windows 11 Pro の拡張ディスプレイ映像を iPad Air 11-inch (M4)（`2360×1640 @ 60Hz`）へ低遅延でストリーミングする独自バイナリプロトコル **AnnexWire v1** を使用します。
 
 ## 1. トランスポート
 
@@ -11,9 +11,9 @@ Miller は、Windows 11 Pro の拡張ディスプレイ映像を iPad Air 11-inc
 - **Windows ホスト**: TCP ポート `9876`（`--port` で変更可）で待機し、1.5 秒ごとに UDP ブロードキャスト `255.255.255.255:9877` へビーコンを送信します。
   - ビーコン形式（UTF-8 1 行）:
     ```text
-    MILLER_HOST|v1|<hostname>|<tcp_port>|<width>x<height>@<fps>
+    ANNEX_HOST|v1|<hostname>|<tcp_port>|<width>x<height>@<fps>
     ```
-    例: `MILLER_HOST|v1|DESKTOP-WIN11|9876|2360x1640@60`
+    例: `ANNEX_HOST|v1|DESKTOP-WIN11|9876|2360x1640@60`
 - **iPad クライアント**: UDP `9877` をリッスンしてホストを自動検出し、選択したホストの `<ip>:<tcp_port>` へ TCP 接続します。
 - **認証**: Wi-Fi 接続では `Hello` 受信直後に **HMAC-SHA256 チャレンジレスポンス PIN 認証**（`0x08` / `0x09` / `0x0A`）を必須とします。映像および入力ストリーム自体は TLS 暗号化されていない（平文 TCP）ため、信頼できるプライベート LAN 上でのみ使用してください。
 
@@ -23,7 +23,7 @@ Miller は、Windows 11 Pro の拡張ディスプレイ映像を iPad Air 11-inc
   1. `ListDevices` リクエストで `ConnectionType == USB` のデバイス `DeviceID` を取得します。
   2. 新規 TCP 接続を開き、`Connect` リクエスト（`DeviceID`, `PortNumber`）を送信します。
      - **`PortNumber` はネットワークバイトオーダー（バイトスワップ済み）**で XML `<integer>` に格納します（例: ポート `9876` (`0x2694`) → `37926` (`0x9426`)、ポート `22` → `5632`、ポート `62078` → `32498`）。
-  3. レスポンス plist の `Number == 0` を確認後、同じ TCP ソケット上で MillerWire v1 通信を開始します。
+  3. レスポンス plist の `Number == 0` を確認後、同じ TCP ソケット上で AnnexWire v1 通信を開始します。
 
 ---
 
@@ -31,14 +31,14 @@ Miller は、Windows 11 Pro の拡張ディスプレイ映像を iPad Air 11-inc
 
 | オフセット | サイズ | フィールド | 型 | 説明 |
 |---:|---:|---|---|---|
-| `0..4` | 4 | `magic` | `[u8; 4]` | 固定値 `"MLR1"` (`0x4D, 0x4C, 0x52, 0x31`) |
+| `0..4` | 4 | `magic` | `[u8; 4]` | 固定値 `"ANX1"` (`0x41, 0x4E, 0x58, 0x31`) |
 | `4` | 1 | `msg_type` | `u8` | メッセージ種別（下表参照） |
 | `5` | 1 | `flags` | `u8` | メッセージごとのフラグ |
 | `6..8` | 2 | `reserved` | `u16` | 予約（常に `0`） |
 | `8..16` | 8 | `timestamp_us` | `u64` | 送信側の単調増加タイムスタンプ（マイクロ秒） |
 | `16..20` | 4 | `payload_len` | `u32` | ペイロードバイト長（上限 `16 * 1024 * 1024` = 16 MiB） |
 
-`payload_len` が上限（動画含む一般受信は `16 * 1024 * 1024` = 16 MiB、ホスト側のクライアント→ホスト制御メッセージ受信は `64 * 1024` = 64 KiB）を超える場合、または `magic` が `"MLR1"` と一致しない場合はエラーとして切断します。
+`payload_len` が上限（動画含む一般受信は `16 * 1024 * 1024` = 16 MiB、ホスト側のクライアント→ホスト制御メッセージ受信は `64 * 1024` = 64 KiB）を超える場合、または `magic` が `"ANX1"` と一致しない場合はエラーとして切断します。
 
 ---
 
@@ -108,7 +108,7 @@ Wi-Fi 接続時、ホストは `Hello` 受信後、ディスプレイ設定変�
 2. Host → Client: `AuthChallenge` (`0x08`) — CSPRNG で生成した 32 バイトのランダム `nonce`
 3. Client → Host: `AuthResponse` (`0x09`) — 32 バイトのダイジェスト:
    ```text
-   HMAC-SHA256(key = UTF-8(PIN), message = "MillerWire-v1-Auth:" || nonce)
+   HMAC-SHA256(key = UTF-8(PIN), message = "AnnexWire-v1-Auth:" || nonce)
    ```
 4. Host → Client: `AuthResult` (`0x0A`) — 検証結果（定数時間比較。失敗時は 1 秒待機後に切断）
 5. 認証成功時のみ Host → Client: `StreamConfig` (`0x02`) を送信し、映像配信・入力受信を開始

@@ -15,9 +15,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "A10000000000000000000501"
-               BuildableName = "MillerDisplay.app"
-               BlueprintName = "MillerDisplay"
-               ReferencedContainer = "container:MillerDisplay.xcodeproj">
+               BuildableName = "AnnexDisplay.app"
+               BlueprintName = "AnnexDisplay"
+               ReferencedContainer = "container:AnnexDisplay.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -45,9 +45,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A10000000000000000000501"
-            BuildableName = "MillerDisplay.app"
-            BlueprintName = "MillerDisplay"
-            ReferencedContainer = "container:MillerDisplay.xcodeproj">
+            BuildableName = "AnnexDisplay.app"
+            BlueprintName = "AnnexDisplay"
+            ReferencedContainer = "container:AnnexDisplay.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -62,9 +62,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A10000000000000000000501"
-            BuildableName = "MillerDisplay.app"
-            BlueprintName = "MillerDisplay"
-            ReferencedContainer = "container:MillerDisplay.xcodeproj">
+            BuildableName = "AnnexDisplay.app"
+            BlueprintName = "AnnexDisplay"
+            ReferencedContainer = "container:AnnexDisplay.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

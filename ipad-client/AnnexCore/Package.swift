@@ -2,24 +2,24 @@
 import PackageDescription
 
 let package = Package(
-    name: "MillerCore",
+    name: "AnnexCore",
     platforms: [
         .iOS(.v17),
         .macOS(.v14),
     ],
     products: [
         .library(
-            name: "MillerCore",
-            targets: ["MillerCore"]
+            name: "AnnexCore",
+            targets: ["AnnexCore"]
         ),
     ],
     targets: [
         .target(
-            name: "MillerCore"
+            name: "AnnexCore"
         ),
         .testTarget(
-            name: "MillerCoreTests",
-            dependencies: ["MillerCore"]
+            name: "AnnexCoreTests",
+            dependencies: ["AnnexCore"]
         ),
     ]
 )

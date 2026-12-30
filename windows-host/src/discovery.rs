@@ -11,7 +11,7 @@ pub const DISCOVERY_PORT: u16 = 9877;
 
 pub fn format_beacon(hostname: &str, tcp_port: u16, width: u16, height: u16, fps: u8) -> String {
     let safe_host = hostname.replace('|', "_").replace(['\r', '\n'], "");
-    format!("MILLER_HOST|v1|{safe_host}|{tcp_port}|{width}x{height}@{fps}")
+    format!("ANNEX_HOST|v1|{safe_host}|{tcp_port}|{width}x{height}@{fps}")
 }
 
 pub fn spawn_broadcaster(
@@ -23,7 +23,7 @@ pub fn spawn_broadcaster(
     shutdown: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::Builder::new()
-        .name("miller-discovery".to_string())
+        .name("annex-discovery".to_string())
         .spawn(move || {
             let socket = match UdpSocket::bind("0.0.0.0:0") {
                 Ok(s) => s,
@@ -63,6 +63,6 @@ mod tests {
     #[test]
     fn beacon_format() {
         let s = format_beacon("WIN11|PC", 9876, 2360, 1640, 60);
-        assert_eq!(s, "MILLER_HOST|v1|WIN11_PC|9876|2360x1640@60");
+        assert_eq!(s, "ANNEX_HOST|v1|WIN11_PC|9876|2360x1640@60");
     }
 }

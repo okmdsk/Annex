@@ -11,8 +11,8 @@ windows-host/target/
 
 # Swift / Xcode
 ipad-client/build/
-ipad-client/MillerCore/.build/
-ipad-client/MillerCore/.swiftpm/
+ipad-client/AnnexCore/.build/
+ipad-client/AnnexCore/.swiftpm/
 **/DerivedData/
 **/xcuserdata/
 *.xcscmblueprint

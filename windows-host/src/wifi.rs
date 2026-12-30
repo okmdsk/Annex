@@ -95,7 +95,7 @@ impl WifiController {
         let wifi_active = Arc::clone(&self.active_session);
 
         let accept_handle = thread::Builder::new()
-            .name("miller-wifi-accept".to_string())
+            .name("annex-wifi-accept".to_string())
             .spawn(move || {
                 while !wifi_local_stop.load(Ordering::Relaxed)
                     && !wifi_global_shutdown.load(Ordering::Relaxed)

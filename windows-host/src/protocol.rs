@@ -1,10 +1,10 @@
-//! MillerWire v1 binary framing protocol (big-endian).
-//! Must stay byte-for-byte identical with `ipad-client/MillerCore/Sources/MillerCore/WireProtocol.swift`.
+//! AnnexWire v1 binary framing protocol (big-endian).
+//! Must stay byte-for-byte identical with `ipad-client/AnnexCore/Sources/AnnexCore/WireProtocol.swift`.
 
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Write};
 
-pub const MAGIC: [u8; 4] = *b"MLR1";
+pub const MAGIC: [u8; 4] = *b"ANX1";
 pub const HEADER_LEN: usize = 20;
 pub const MAX_PAYLOAD_LEN: usize = 16 * 1024 * 1024; // 16 MiB
 pub const MAX_CONTROL_PAYLOAD_LEN: usize = 64 * 1024; // 64 KiB
@@ -47,7 +47,7 @@ impl TryFrom<u8> for MessageType {
             0x08 => Ok(Self::AuthChallenge),
             0x09 => Ok(Self::AuthResponse),
             0x0A => Ok(Self::AuthResult),
-            other => bail!("unknown MillerWire message type: 0x{other:02x}"),
+            other => bail!("unknown AnnexWire message type: 0x{other:02x}"),
         }
     }
 }
@@ -383,7 +383,7 @@ mod tests {
     fn packet_header_and_roundtrip() {
         let pkt = Packet::new(MessageType::Ping, 0x03, 0x0102_0304_0506_0708, vec![0xAA, 0xBB]);
         let encoded = pkt.encode().unwrap();
-        assert_eq!(&encoded[0..4], b"MLR1");
+        assert_eq!(&encoded[0..4], b"ANX1");
         assert_eq!(encoded[4], 0x05);
         assert_eq!(encoded[5], 0x03);
         assert_eq!(&encoded[6..8], &[0x00, 0x00]);

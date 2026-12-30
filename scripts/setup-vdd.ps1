@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Miller Display Host 用 Windows 11 Pro セットアップスクリプト。
+  Annex Display Host 用 Windows 11 Pro セットアップスクリプト。
   - Virtual Display Driver (VDD) に iPad Air 11-inch (M4) 用解像度を追加
   - VDD デバイスを再起動して即時反映
   - Windows Defender Firewall ルール (TCP 9876 / UDP 9877, Private) を追加
@@ -10,7 +10,7 @@
   Virtual Display Driver の設定ディレクトリ（既定: C:\VirtualDisplayDriver）
 
 .PARAMETER Port
-  Miller ホスト TCP ポート（既定: 9876）
+  Annex ホスト TCP ポート（既定: 9876）
 
 .PARAMETER DiscoveryPort
   UDP ディスカバリーポート（既定: 9877）
@@ -32,7 +32,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     exit 1
 }
 
-Write-Host "=== Miller Windows 11 Pro セットアップ ===" -ForegroundColor Cyan
+Write-Host "=== Annex Windows 11 Pro セットアップ ===" -ForegroundColor Cyan
 
 # 2. Virtual Display Driver 設定の配置 / マージ
 $templatePath = Join-Path $PSScriptRoot "vdd_settings.ipad-air-11.xml"
@@ -163,8 +163,8 @@ if (-not (Test-Path $VddDir)) {
 Write-Host ""
 Write-Host "Windows Defender Firewall ルールを確認・設定中..." -ForegroundColor Cyan
 
-$tcpRuleName = "Miller Display Host (TCP)"
-$udpRuleName = "Miller Display Host Discovery (UDP)"
+$tcpRuleName = "Annex Display Host (TCP)"
+$udpRuleName = "Annex Display Host Discovery (UDP)"
 
 if (-not (Get-NetFirewallRule -DisplayName $tcpRuleName -ErrorAction SilentlyContinue)) {
     New-NetFirewallRule `
@@ -219,4 +219,4 @@ Write-Host "Windows 設定 > システム > ディスプレイ で仮想モニ�
 Write-Host "  - マルチディスプレイ: 「表示画面を拡張する」"
 Write-Host "  - 解像度: 2360 x 1640 (iPad Air 11-inch M4 ネイティブ)"
 Write-Host "  - 拡大縮小: 150% または 200% (見やすいサイズに調整)"
-Write-Host "を設定してから miller-host.exe を起動してください。"
+Write-Host "を設定してから annex-host.exe を起動してください。"

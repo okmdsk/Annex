@@ -1,9 +1,9 @@
 import Foundation
 
-/// MillerWire v1 binary framing protocol (big-endian).
+/// AnnexWire v1 binary framing protocol (big-endian).
 /// Must stay byte-for-byte identical with `windows-host/src/protocol.rs`.
-public enum MillerWireConstants {
-    public static let magic: [UInt8] = [0x4D, 0x4C, 0x52, 0x31] // "MLR1"
+public enum AnnexWireConstants {
+    public static let magic: [UInt8] = [0x41, 0x4E, 0x58, 0x31] // "ANX1"
     public static let headerLength: Int = 20
     public static let maxPayloadLength: Int = 16 * 1024 * 1024 // 16 MiB
     public static let codecH264AnnexB: UInt8 = 0
@@ -18,7 +18,7 @@ public enum MillerWireConstants {
     public static let authStatusFailed: UInt8 = 1
 }
 
-public enum MillerMessageType: UInt8, Sendable, Equatable {
+public enum AnnexMessageType: UInt8, Sendable, Equatable {
     case hello = 0x01
     case streamConfig = 0x02
     case videoFrame = 0x03
@@ -31,7 +31,7 @@ public enum MillerMessageType: UInt8, Sendable, Equatable {
     case authResult = 0x0A
 }
 
-public enum MillerWireError: Error, Sendable, Equatable {
+public enum AnnexWireError: Error, Sendable, Equatable {
     case invalidMagic([UInt8])
     case unknownMessageType(UInt8)
     case payloadTooLarge(Int)
@@ -41,13 +41,13 @@ public enum MillerWireError: Error, Sendable, Equatable {
     case unknownInputKind(UInt8)
 }
 
-public struct MillerPacket: Sendable, Equatable {
-    public var msgType: MillerMessageType
+public struct AnnexPacket: Sendable, Equatable {
+    public var msgType: AnnexMessageType
     public var flags: UInt8
     public var timestampUs: UInt64
     public var payload: Data
 
-    public init(msgType: MillerMessageType, flags: UInt8 = 0, timestampUs: UInt64 = 0, payload: Data = Data()) {
+    public init(msgType: AnnexMessageType, flags: UInt8 = 0, timestampUs: UInt64 = 0, payload: Data = Data()) {
         self.msgType = msgType
         self.flags = flags
         self.timestampUs = timestampUs
@@ -55,11 +55,11 @@ public struct MillerPacket: Sendable, Equatable {
     }
 
     public func encode() throws -> Data {
-        guard payload.count <= MillerWireConstants.maxPayloadLength else {
-            throw MillerWireError.payloadTooLarge(payload.count)
+        guard payload.count <= AnnexWireConstants.maxPayloadLength else {
+            throw AnnexWireError.payloadTooLarge(payload.count)
         }
-        var out = Data(capacity: MillerWireConstants.headerLength + payload.count)
-        out.append(contentsOf: MillerWireConstants.magic)
+        var out = Data(capacity: AnnexWireConstants.headerLength + payload.count)
+        out.append(contentsOf: AnnexWireConstants.magic)
         out.append(msgType.rawValue)
         out.append(flags)
         out.append(0) // reserved high
@@ -78,7 +78,7 @@ public struct HelloPayload: Sendable, Equatable {
     public var codec: UInt8
     public var deviceName: String
 
-    public init(width: UInt16, height: UInt16, fps: UInt8, codec: UInt8 = MillerWireConstants.codecH264AnnexB, deviceName: String) {
+    public init(width: UInt16, height: UInt16, fps: UInt8, codec: UInt8 = AnnexWireConstants.codecH264AnnexB, deviceName: String) {
         self.width = width
         self.height = height
         self.fps = fps
@@ -89,7 +89,7 @@ public struct HelloPayload: Sendable, Equatable {
     public func encode() throws -> Data {
         let nameBytes = Array(deviceName.utf8)
         guard nameBytes.count <= Int(UInt16.max) else {
-            throw MillerWireError.payloadTooLarge(nameBytes.count)
+            throw AnnexWireError.payloadTooLarge(nameBytes.count)
         }
         var out = Data(capacity: 8 + nameBytes.count)
         appendBE(&out, width)
@@ -103,7 +103,7 @@ public struct HelloPayload: Sendable, Equatable {
 
     public static func decode(from data: Data) throws -> HelloPayload {
         guard data.count >= 8 else {
-            throw MillerWireError.payloadTooShort(expected: 8, actual: data.count)
+            throw AnnexWireError.payloadTooShort(expected: 8, actual: data.count)
         }
         let bytes = Array(data)
         let width = readU16BE(bytes, 0)
@@ -112,10 +112,10 @@ public struct HelloPayload: Sendable, Equatable {
         let codec = bytes[5]
         let nameLen = Int(readU16BE(bytes, 6))
         guard bytes.count == 8 + nameLen else {
-            throw MillerWireError.payloadLengthMismatch(expected: 8 + nameLen, actual: bytes.count)
+            throw AnnexWireError.payloadLengthMismatch(expected: 8 + nameLen, actual: bytes.count)
         }
         guard let name = String(bytes: bytes[8..<(8 + nameLen)], encoding: .utf8) else {
-            throw MillerWireError.invalidUTF8
+            throw AnnexWireError.invalidUTF8
         }
         return HelloPayload(width: width, height: height, fps: fps, codec: codec, deviceName: name)
     }
@@ -134,7 +134,7 @@ public struct StreamConfigPayload: Sendable, Equatable {
         width: UInt16,
         height: UInt16,
         fps: UInt8,
-        codec: UInt8 = MillerWireConstants.codecH264AnnexB,
+        codec: UInt8 = AnnexWireConstants.codecH264AnnexB,
         bitrateKbps: UInt32,
         monitorIndex: UInt8,
         monitorName: String
@@ -151,7 +151,7 @@ public struct StreamConfigPayload: Sendable, Equatable {
     public func encode() throws -> Data {
         let nameBytes = Array(monitorName.utf8)
         guard nameBytes.count <= Int(UInt16.max) else {
-            throw MillerWireError.payloadTooLarge(nameBytes.count)
+            throw AnnexWireError.payloadTooLarge(nameBytes.count)
         }
         var out = Data(capacity: 13 + nameBytes.count)
         appendBE(&out, width)
@@ -167,7 +167,7 @@ public struct StreamConfigPayload: Sendable, Equatable {
 
     public static func decode(from data: Data) throws -> StreamConfigPayload {
         guard data.count >= 13 else {
-            throw MillerWireError.payloadTooShort(expected: 13, actual: data.count)
+            throw AnnexWireError.payloadTooShort(expected: 13, actual: data.count)
         }
         let bytes = Array(data)
         let width = readU16BE(bytes, 0)
@@ -178,10 +178,10 @@ public struct StreamConfigPayload: Sendable, Equatable {
         let monitorIndex = bytes[10]
         let nameLen = Int(readU16BE(bytes, 11))
         guard bytes.count == 13 + nameLen else {
-            throw MillerWireError.payloadLengthMismatch(expected: 13 + nameLen, actual: bytes.count)
+            throw AnnexWireError.payloadLengthMismatch(expected: 13 + nameLen, actual: bytes.count)
         }
         guard let monitorName = String(bytes: bytes[13..<(13 + nameLen)], encoding: .utf8) else {
-            throw MillerWireError.invalidUTF8
+            throw AnnexWireError.invalidUTF8
         }
         return StreamConfigPayload(
             width: width,
@@ -231,11 +231,11 @@ public struct InputEventPayload: Sendable, Equatable {
 
     public static func decode(from data: Data) throws -> InputEventPayload {
         guard data.count == encodedLength else {
-            throw MillerWireError.payloadLengthMismatch(expected: encodedLength, actual: data.count)
+            throw AnnexWireError.payloadLengthMismatch(expected: encodedLength, actual: data.count)
         }
         let bytes = Array(data)
         guard let kind = InputEventKind(rawValue: bytes[0]) else {
-            throw MillerWireError.unknownInputKind(bytes[0])
+            throw AnnexWireError.unknownInputKind(bytes[0])
         }
         let x = readU16BE(bytes, 1)
         let y = readU16BE(bytes, 3)
@@ -257,7 +257,7 @@ public struct AuthResultPayload: Sendable, Equatable {
     public func encode() throws -> Data {
         let msgBytes = Array(message.utf8)
         guard msgBytes.count <= Int(UInt16.max) else {
-            throw MillerWireError.payloadTooLarge(msgBytes.count)
+            throw AnnexWireError.payloadTooLarge(msgBytes.count)
         }
         var out = Data(capacity: 3 + msgBytes.count)
         out.append(status)
@@ -268,16 +268,16 @@ public struct AuthResultPayload: Sendable, Equatable {
 
     public static func decode(from data: Data) throws -> AuthResultPayload {
         guard data.count >= 3 else {
-            throw MillerWireError.payloadTooShort(expected: 3, actual: data.count)
+            throw AnnexWireError.payloadTooShort(expected: 3, actual: data.count)
         }
         let bytes = Array(data)
         let status = bytes[0]
         let msgLen = Int(readU16BE(bytes, 1))
         guard bytes.count == 3 + msgLen else {
-            throw MillerWireError.payloadLengthMismatch(expected: 3 + msgLen, actual: bytes.count)
+            throw AnnexWireError.payloadLengthMismatch(expected: 3 + msgLen, actual: bytes.count)
         }
         guard let message = String(bytes: bytes[3..<(3 + msgLen)], encoding: .utf8) else {
-            throw MillerWireError.invalidUTF8
+            throw AnnexWireError.invalidUTF8
         }
         return AuthResultPayload(status: status, message: message)
     }
@@ -299,37 +299,37 @@ public struct PacketFrameBuffer: Sendable {
         }
     }
 
-    public mutating func nextPacket() throws -> MillerPacket? {
-        guard buffer.count >= MillerWireConstants.headerLength else {
+    public mutating func nextPacket() throws -> AnnexPacket? {
+        guard buffer.count >= AnnexWireConstants.headerLength else {
             return nil
         }
 
         let start = buffer.startIndex
-        let headerBytes = Array(buffer[start..<(start + MillerWireConstants.headerLength)])
+        let headerBytes = Array(buffer[start..<(start + AnnexWireConstants.headerLength)])
 
         let magicSlice = Array(headerBytes[0..<4])
-        guard magicSlice == MillerWireConstants.magic else {
-            throw MillerWireError.invalidMagic(magicSlice)
+        guard magicSlice == AnnexWireConstants.magic else {
+            throw AnnexWireError.invalidMagic(magicSlice)
         }
 
-        guard let msgType = MillerMessageType(rawValue: headerBytes[4]) else {
-            throw MillerWireError.unknownMessageType(headerBytes[4])
+        guard let msgType = AnnexMessageType(rawValue: headerBytes[4]) else {
+            throw AnnexWireError.unknownMessageType(headerBytes[4])
         }
 
         let flags = headerBytes[5]
         let timestampUs = readU64BE(headerBytes, 8)
         let payloadLen = Int(readU32BE(headerBytes, 16))
 
-        guard payloadLen <= MillerWireConstants.maxPayloadLength else {
-            throw MillerWireError.payloadTooLarge(payloadLen)
+        guard payloadLen <= AnnexWireConstants.maxPayloadLength else {
+            throw AnnexWireError.payloadTooLarge(payloadLen)
         }
 
-        let totalLen = MillerWireConstants.headerLength + payloadLen
+        let totalLen = AnnexWireConstants.headerLength + payloadLen
         guard buffer.count >= totalLen else {
             return nil
         }
 
-        let payloadStart = start + MillerWireConstants.headerLength
+        let payloadStart = start + AnnexWireConstants.headerLength
         let payloadEnd = start + totalLen
         let payload = payloadLen > 0 ? Data(buffer[payloadStart..<payloadEnd]) : Data()
 
@@ -339,7 +339,7 @@ public struct PacketFrameBuffer: Sendable {
             buffer = Data()
         }
 
-        return MillerPacket(msgType: msgType, flags: flags, timestampUs: timestampUs, payload: payload)
+        return AnnexPacket(msgType: msgType, flags: flags, timestampUs: timestampUs, payload: payload)
     }
 }
 

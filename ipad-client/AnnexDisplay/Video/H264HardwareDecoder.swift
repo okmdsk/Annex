@@ -1,7 +1,7 @@
 import CoreMedia
 import CoreVideo
 import Foundation
-import MillerCore
+import AnnexCore
 import VideoToolbox
 
 /// Ultra-low-latency hardware H.264 decoder powered by VideoToolbox.

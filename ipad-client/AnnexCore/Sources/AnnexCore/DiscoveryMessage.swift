@@ -1,7 +1,7 @@
 import Foundation
 
 /// Parsed UDP LAN discovery beacon sent by `windows-host/src/discovery.rs`.
-/// Format: `MILLER_HOST|v1|<hostname>|<tcp_port>|<width>x<height>@<fps>`
+/// Format: `ANNEX_HOST|v1|<hostname>|<tcp_port>|<width>x<height>@<fps>`
 public struct DiscoveryMessage: Sendable, Equatable {
     public let version: String
     public let hostname: String
@@ -19,7 +19,7 @@ public struct DiscoveryMessage: Sendable, Equatable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = trimmed.split(separator: "|", omittingEmptySubsequences: false)
         guard parts.count == 5,
-              parts[0] == "MILLER_HOST",
+              parts[0] == "ANNEX_HOST",
               parts[1] == "v1",
               let port = UInt16(parts[3]),
               port > 0,

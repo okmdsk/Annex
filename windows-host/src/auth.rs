@@ -5,7 +5,7 @@ use anyhow::Result;
 
 pub const AUTH_NONCE_LEN: usize = 32;
 pub const AUTH_DIGEST_LEN: usize = 32;
-pub const AUTH_DOMAIN_PREFIX: &[u8] = b"MillerWire-v1-Auth:";
+pub const AUTH_DOMAIN_PREFIX: &[u8] = b"AnnexWire-v1-Auth:";
 pub const MIN_PIN_LEN: usize = 4;
 
 const K: [u32; 64] = [
@@ -125,7 +125,7 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     sha256(&opad)
 }
 
-/// Computes `HMAC-SHA256(pin, "MillerWire-v1-Auth:" || nonce)`.
+/// Computes `HMAC-SHA256(pin, "AnnexWire-v1-Auth:" || nonce)`.
 pub fn compute_auth_response(pin: &str, nonce: &[u8; AUTH_NONCE_LEN]) -> [u8; AUTH_DIGEST_LEN] {
     let mut msg = Vec::with_capacity(AUTH_DOMAIN_PREFIX.len() + AUTH_NONCE_LEN);
     msg.extend_from_slice(AUTH_DOMAIN_PREFIX);
@@ -241,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn miller_auth_cross_language_vector() {
+    fn annex_auth_cross_language_vector() {
         let mut nonce = [0u8; AUTH_NONCE_LEN];
         for (i, b) in nonce.iter_mut().enumerate() {
             *b = i as u8;
@@ -249,7 +249,7 @@ mod tests {
         let digest = compute_auth_response("123456", &nonce);
         assert_eq!(
             to_hex(&digest),
-            "e8ac8223210f8a3cf064eedce22cabefd37e79b060cb60d3e8c72fe1a13b3e26"
+            "73d2e720d2df43ec5be5113e81ef56ae4759cf6b8bc4048e814fe9f9b7a7e55e"
         );
         assert!(verify_auth_response("123456", &nonce, &digest));
 

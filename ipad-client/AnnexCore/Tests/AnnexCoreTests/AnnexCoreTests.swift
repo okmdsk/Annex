@@ -1,20 +1,20 @@
 import CoreGraphics
 import Foundation
 import Testing
-@testable import MillerCore
+@testable import AnnexCore
 
-@Suite("MillerCore Tests")
-struct MillerCoreTests {
+@Suite("AnnexCore Tests")
+struct AnnexCoreTests {
     @Test("Packet header matches Rust wire bytes")
     func packetHeaderMatchesRustWireBytes() throws {
-        let packet = MillerPacket(
+        let packet = AnnexPacket(
             msgType: .ping,
             flags: 0x03,
             timestampUs: 0x0102_0304_0506_0708,
             payload: Data([0xAA, 0xBB])
         )
         let encoded = try packet.encode()
-        #expect(Array(encoded[0..<4]) == [0x4D, 0x4C, 0x52, 0x31]) // MLR1
+        #expect(Array(encoded[0..<4]) == [0x41, 0x4E, 0x58, 0x31]) // ANX1
         #expect(encoded[4] == 0x05)
         #expect(encoded[5] == 0x03)
         #expect(Array(encoded[6..<8]) == [0x00, 0x00])
@@ -58,9 +58,9 @@ struct MillerCoreTests {
 
     @Test("FrameBuffer deframes 1-byte chunks and coalesced packets")
     func frameBufferOneByteAtATimeAndCoalesced() throws {
-        let p1 = MillerPacket(msgType: .ping, timestampUs: 100)
-        let p2 = MillerPacket(msgType: .requestKeyframe, timestampUs: 200)
-        let p3 = MillerPacket(msgType: .videoFrame, flags: 0x03, timestampUs: 300, payload: Data([1, 2, 3, 4, 5]))
+        let p1 = AnnexPacket(msgType: .ping, timestampUs: 100)
+        let p2 = AnnexPacket(msgType: .requestKeyframe, timestampUs: 200)
+        let p3 = AnnexPacket(msgType: .videoFrame, flags: 0x03, timestampUs: 300, payload: Data([1, 2, 3, 4, 5]))
 
         var combined = Data()
         combined.append(try p1.encode())
@@ -69,7 +69,7 @@ struct MillerCoreTests {
 
         // Feed 1 byte at a time
         var deframer = PacketFrameBuffer()
-        var decoded: [MillerPacket] = []
+        var decoded: [AnnexPacket] = []
         for byte in combined {
             deframer.append(Data([byte]))
             while let pkt = try deframer.nextPacket() {
@@ -93,19 +93,19 @@ struct MillerCoreTests {
         badMagic.append(Data(repeating: 0, count: 16))
         var d1 = PacketFrameBuffer()
         d1.append(badMagic)
-        #expect(throws: MillerWireError.invalidMagic([0x4E, 0x4F, 0x50, 0x45])) {
+        #expect(throws: AnnexWireError.invalidMagic([0x4E, 0x4F, 0x50, 0x45])) {
             _ = try d1.nextPacket()
         }
 
-        var oversized = Data(MillerWireConstants.magic)
-        oversized.append(MillerMessageType.videoFrame.rawValue)
+        var oversized = Data(AnnexWireConstants.magic)
+        oversized.append(AnnexMessageType.videoFrame.rawValue)
         oversized.append(contentsOf: [0, 0, 0])
         oversized.append(Data(repeating: 0, count: 8))
-        let badLen = UInt32(MillerWireConstants.maxPayloadLength + 1).bigEndian
+        let badLen = UInt32(AnnexWireConstants.maxPayloadLength + 1).bigEndian
         withUnsafeBytes(of: badLen) { oversized.append(contentsOf: $0) }
         var d2 = PacketFrameBuffer()
         d2.append(oversized)
-        #expect(throws: MillerWireError.payloadTooLarge(MillerWireConstants.maxPayloadLength + 1)) {
+        #expect(throws: AnnexWireError.payloadTooLarge(AnnexWireConstants.maxPayloadLength + 1)) {
             _ = try d2.nextPacket()
         }
     }
@@ -149,12 +149,12 @@ struct MillerCoreTests {
 
     @Test("Discovery message parsing")
     func discoveryMessageParsing() {
-        let msg = DiscoveryMessage.parse("MILLER_HOST|v1|DESKTOP-WIN11|9876|2360x1640@60\n")
+        let msg = DiscoveryMessage.parse("ANNEX_HOST|v1|DESKTOP-WIN11|9876|2360x1640@60\n")
         #expect(
             msg == DiscoveryMessage(version: "v1", hostname: "DESKTOP-WIN11", port: 9876, resolution: "2360x1640@60")
         )
         #expect(DiscoveryMessage.parse("OTHER|v1|HOST|9876|2360x1640@60") == nil)
-        #expect(DiscoveryMessage.parse("MILLER_HOST|v1|HOST|0|2360x1640@60") == nil)
+        #expect(DiscoveryMessage.parse("ANNEX_HOST|v1|HOST|0|2360x1640@60") == nil)
     }
 
     @Test("AppVersion formatting and fallbacks")
@@ -191,8 +191,8 @@ struct MillerCoreTests {
     @Test("AuthResult payload round-trip")
     func authResultPayloadRoundTrip() throws {
         for (status, message) in [
-            (MillerWireConstants.authStatusOK, "OK"),
-            (MillerWireConstants.authStatusFailed, "Invalid PIN"),
+            (AnnexWireConstants.authStatusOK, "OK"),
+            (AnnexWireConstants.authStatusFailed, "Invalid PIN"),
         ] {
             let payload = AuthResultPayload(status: status, message: message)
             let encoded = try payload.encode()
@@ -201,11 +201,11 @@ struct MillerCoreTests {
         }
     }
 
-    @Test("MillerAuth HMAC-SHA256 matches Rust vector")
-    func millerAuthMatchesRustVector() {
+    @Test("AnnexAuth HMAC-SHA256 matches Rust vector")
+    func annexAuthMatchesRustVector() {
         let nonce = Data(0..<32)
-        let digest = MillerAuth.computeResponse(pin: "123456", nonce: nonce)
+        let digest = AnnexAuth.computeResponse(pin: "123456", nonce: nonce)
         let hex = digest.map { String(format: "%02x", $0) }.joined()
-        #expect(hex == "e8ac8223210f8a3cf064eedce22cabefd37e79b060cb60d3e8c72fe1a13b3e26")
+        #expect(hex == "73d2e720d2df43ec5be5113e81ef56ae4759cf6b8bc4048e814fe9f9b7a7e55e")
     }
 }

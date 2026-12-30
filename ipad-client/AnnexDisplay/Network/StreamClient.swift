@@ -1,13 +1,13 @@
 import Foundation
-import MillerCore
+import AnnexCore
 import Network
 import UIKit
 
-/// Dual-transport MillerWire v1 client:
+/// Dual-transport AnnexWire v1 client:
 /// - Listens on local TCP port 9876 for incoming USB-C (`usbmuxd`) connections from Windows.
 /// - Connects outbound over Wi-Fi (LAN) to the selected Windows host.
 final class StreamClient {
-    private let networkQueue = DispatchQueue(label: "com.miller.display.network", qos: .userInteractive)
+    private let networkQueue = DispatchQueue(label: "com.annex.display.network", qos: .userInteractive)
     private let decoder = H264HardwareDecoder()
 
     private weak var state: ConnectionState?
@@ -62,7 +62,7 @@ final class StreamClient {
         return params
     }
 
-    func startUSBListener(port: UInt16 = MillerWireConstants.defaultTCPPort) {
+    func startUSBListener(port: UInt16 = AnnexWireConstants.defaultTCPPort) {
         networkQueue.async { [weak self] in
             guard let self, self.listener == nil else { return }
             do {
@@ -139,7 +139,7 @@ final class StreamClient {
     func requestKeyframe() {
         networkQueue.async { [weak self] in
             guard let self else { return }
-            let pkt = MillerPacket(msgType: .requestKeyframe, timestampUs: self.monotonicUs())
+            let pkt = AnnexPacket(msgType: .requestKeyframe, timestampUs: self.monotonicUs())
             self.send(packet: pkt)
         }
     }
@@ -147,7 +147,7 @@ final class StreamClient {
     func sendInput(_ event: InputEventPayload) {
         networkQueue.async { [weak self] in
             guard let self else { return }
-            let pkt = MillerPacket(
+            let pkt = AnnexPacket(
                 msgType: .inputEvent,
                 timestampUs: self.monotonicUs(),
                 payload: event.encode()
@@ -231,7 +231,7 @@ final class StreamClient {
             deviceName: deviceName
         )
         if let payload = try? hello.encode() {
-            let pkt = MillerPacket(msgType: .hello, timestampUs: monotonicUs(), payload: payload)
+            let pkt = AnnexPacket(msgType: .hello, timestampUs: monotonicUs(), payload: payload)
             send(packet: pkt)
         }
     }
@@ -242,14 +242,14 @@ final class StreamClient {
         timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            let ping = MillerPacket(msgType: .ping, timestampUs: self.monotonicUs())
+            let ping = AnnexPacket(msgType: .ping, timestampUs: self.monotonicUs())
             self.send(packet: ping)
         }
         timer.resume()
         pingTimer = timer
     }
 
-    private func send(packet: MillerPacket) {
+    private func send(packet: AnnexPacket) {
         guard let conn = activeConnection, let data = try? packet.encode() else { return }
         conn.send(content: data, completion: .contentProcessed { _ in })
     }
@@ -287,10 +287,10 @@ final class StreamClient {
         }
     }
 
-    private func handlePacket(_ packet: MillerPacket) {
+    private func handlePacket(_ packet: AnnexPacket) {
         switch packet.msgType {
         case .authChallenge:
-            guard packet.payload.count == MillerWireConstants.authNonceLength else {
+            guard packet.payload.count == AnnexWireConstants.authNonceLength else {
                 teardownActiveConnection()
                 Task { @MainActor in
                     self.state?.streamConfig = nil
@@ -306,12 +306,12 @@ final class StreamClient {
                 }
                 return
             }
-            let digest = MillerAuth.computeResponse(pin: activePin, nonce: packet.payload)
-            let resp = MillerPacket(msgType: .authResponse, timestampUs: monotonicUs(), payload: digest)
+            let digest = AnnexAuth.computeResponse(pin: activePin, nonce: packet.payload)
+            let resp = AnnexPacket(msgType: .authResponse, timestampUs: monotonicUs(), payload: digest)
             send(packet: resp)
         case .authResult:
             guard let result = try? AuthResultPayload.decode(from: packet.payload),
-                  result.status == MillerWireConstants.authStatusOK
+                  result.status == AnnexWireConstants.authStatusOK
             else {
                 teardownActiveConnection()
                 Task { @MainActor in
@@ -339,7 +339,7 @@ final class StreamClient {
             decoder.decode(annexB: packet.payload, timestampUs: packet.timestampUs)
             updateStatsIfNeeded()
         case .ping:
-            let pong = MillerPacket(msgType: .pong, timestampUs: packet.timestampUs)
+            let pong = AnnexPacket(msgType: .pong, timestampUs: packet.timestampUs)
             send(packet: pong)
         case .pong:
             let nowUs = monotonicUs()

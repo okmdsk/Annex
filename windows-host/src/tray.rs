@@ -1,4 +1,4 @@
-//! Native Windows 11 system tray (notification area) icon and context menu for Miller Display Host.
+//! Native Windows 11 system tray (notification area) icon and context menu for Annex Display Host.
 
 #[cfg(windows)]
 mod platform {
@@ -46,9 +46,9 @@ mod platform {
 
     pub fn idle_status_text(wifi: &crate::wifi::WifiController) -> String {
         if let Some(pin) = wifi.current_pin() {
-            format!("Miller Display Host — 待機中 (Wi-Fi PIN: {pin})")
+            format!("Annex Display Host — 待機中 (Wi-Fi PIN: {pin})")
         } else {
-            "Miller Display Host — 待機中 (USB-C)".to_string()
+            "Annex Display Host — 待機中 (USB-C)".to_string()
         }
     }
 
@@ -114,7 +114,7 @@ mod platform {
         let _ = TRAY_STATE.set(Arc::clone(&state));
 
         thread::Builder::new()
-            .name("miller-tray".to_string())
+            .name("annex-tray".to_string())
             .spawn(move || unsafe {
                 run_tray_loop(state);
             })
@@ -287,7 +287,7 @@ mod platform {
 
     unsafe fn run_tray_loop(state: Arc<TrayState>) {
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
-        let class_name = w!("MillerDisplayHostTrayClass");
+        let class_name = w!("AnnexDisplayHostTrayClass");
 
         let wc = WNDCLASSW {
             lpfnWndProc: Some(tray_wnd_proc),
@@ -300,7 +300,7 @@ mod platform {
         let hwnd = match CreateWindowExW(
             Default::default(),
             class_name,
-            w!("Miller Display Host"),
+            w!("Annex Display Host"),
             Default::default(),
             0,
             0,
@@ -329,7 +329,7 @@ mod platform {
             hIcon: icon,
             ..Default::default()
         };
-        set_tip(&mut nid, "Miller Display Host — 待機中");
+        set_tip(&mut nid, "Annex Display Host — 待機中");
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
 
         let mut msg = MSG::default();
@@ -417,11 +417,11 @@ mod platform {
                     .lock()
                     .ok()
                     .map(|t| t.clone())
-                    .unwrap_or_else(|| "Miller Display Host".to_string()),
+                    .unwrap_or_else(|| "Annex Display Host".to_string()),
                 s.wifi.is_enabled(),
                 s.wifi.current_pin(),
             ),
-            None => ("Miller Display Host".to_string(), false, None),
+            None => ("Annex Display Host".to_string(), false, None),
         };
 
         let status_w = to_wide(&status);
@@ -591,9 +591,9 @@ mod platform {
     pub fn shutdown_tray() {}
     pub fn idle_status_text(wifi: &crate::wifi::WifiController) -> String {
         if let Some(pin) = wifi.current_pin() {
-            format!("Miller Display Host — 待機中 (Wi-Fi PIN: {pin})")
+            format!("Annex Display Host — 待機中 (Wi-Fi PIN: {pin})")
         } else {
-            "Miller Display Host — 待機中 (USB-C)".to_string()
+            "Annex Display Host — 待機中 (USB-C)".to_string()
         }
     }
     pub fn spawn_tray(

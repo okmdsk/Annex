@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A10000000000000000000101 /* MillerDisplayApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000201 /* MillerDisplayApp.swift */; };
+		A10000000000000000000101 /* AnnexDisplayApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000201 /* AnnexDisplayApp.swift */; };
 		A10000000000000000000102 /* ConnectionState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000202 /* ConnectionState.swift */; };
 		A10000000000000000000103 /* HostDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000203 /* HostDiscovery.swift */; };
 		A10000000000000000000104 /* StreamClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000204 /* StreamClient.swift */; };
@@ -18,7 +18,7 @@
 		A10000000000000000000109 /* DisplayCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000209 /* DisplayCanvasView.swift */; };
 		A10000000000000000000110 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000210 /* ContentView.swift */; };
 		A10000000000000000000111 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000211 /* Assets.xcassets */; };
-		A10000000000000000000120 /* MillerCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000801 /* MillerCore */; };
+		A10000000000000000000120 /* AnnexCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000801 /* AnnexCore */; };
 		A10000000000000000000121 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000221 /* Metal.framework */; };
 		A10000000000000000000122 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000222 /* MetalKit.framework */; };
 		A10000000000000000000123 /* VideoToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000223 /* VideoToolbox.framework */; };
@@ -28,8 +28,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		A10000000000000000000200 /* MillerDisplay.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MillerDisplay.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		A10000000000000000000201 /* MillerDisplayApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MillerDisplayApp.swift; sourceTree = "<group>"; };
+		A10000000000000000000200 /* AnnexDisplay.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AnnexDisplay.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000201 /* AnnexDisplayApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnexDisplayApp.swift; sourceTree = "<group>"; };
 		A10000000000000000000202 /* ConnectionState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionState.swift; sourceTree = "<group>"; };
 		A10000000000000000000203 /* HostDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostDiscovery.swift; sourceTree = "<group>"; };
 		A10000000000000000000204 /* StreamClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamClient.swift; sourceTree = "<group>"; };
@@ -54,7 +54,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000120 /* MillerCore in Frameworks */,
+				A10000000000000000000120 /* AnnexCore in Frameworks */,
 				A10000000000000000000121 /* Metal.framework in Frameworks */,
 				A10000000000000000000122 /* MetalKit.framework in Frameworks */,
 				A10000000000000000000123 /* VideoToolbox.framework in Frameworks */,
@@ -70,16 +70,16 @@
 		A10000000000000000000400 = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000401 /* MillerDisplay */,
+				A10000000000000000000401 /* AnnexDisplay */,
 				A10000000000000000000406 /* Frameworks */,
 				A10000000000000000000407 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		A10000000000000000000401 /* MillerDisplay */ = {
+		A10000000000000000000401 /* AnnexDisplay */ = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000201 /* MillerDisplayApp.swift */,
+				A10000000000000000000201 /* AnnexDisplayApp.swift */,
 				A10000000000000000000402 /* Models */,
 				A10000000000000000000403 /* Network */,
 				A10000000000000000000404 /* Video */,
@@ -87,7 +87,7 @@
 				A10000000000000000000211 /* Assets.xcassets */,
 				A10000000000000000000212 /* Info.plist */,
 			);
-			path = MillerDisplay;
+			path = AnnexDisplay;
 			sourceTree = "<group>";
 		};
 		A10000000000000000000402 /* Models */ = {
@@ -143,7 +143,7 @@
 		A10000000000000000000407 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000200 /* MillerDisplay.app */,
+				A10000000000000000000200 /* AnnexDisplay.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -151,9 +151,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A10000000000000000000501 /* MillerDisplay */ = {
+		A10000000000000000000501 /* AnnexDisplay */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = A10000000000000000000602 /* Build configuration list for PBXNativeTarget "MillerDisplay" */;
+			buildConfigurationList = A10000000000000000000602 /* Build configuration list for PBXNativeTarget "AnnexDisplay" */;
 			buildPhases = (
 				A10000000000000000000302 /* Sources */,
 				A10000000000000000000301 /* Frameworks */,
@@ -163,12 +163,12 @@
 			);
 			dependencies = (
 			);
-			name = MillerDisplay;
+			name = AnnexDisplay;
 			packageProductDependencies = (
-				A10000000000000000000801 /* MillerCore */,
+				A10000000000000000000801 /* AnnexCore */,
 			);
-			productName = MillerDisplay;
-			productReference = A10000000000000000000200 /* MillerDisplay.app */;
+			productName = AnnexDisplay;
+			productReference = A10000000000000000000200 /* AnnexDisplay.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -181,7 +181,7 @@
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 1600;
 			};
-			buildConfigurationList = A10000000000000000000601 /* Build configuration list for PBXProject "MillerDisplay" */;
+			buildConfigurationList = A10000000000000000000601 /* Build configuration list for PBXProject "AnnexDisplay" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = ja;
 			hasScannedForEncodings = 0;
@@ -192,13 +192,13 @@
 			);
 			mainGroup = A10000000000000000000400;
 			packageReferences = (
-				A10000000000000000000800 /* XCLocalSwiftPackageReference "MillerCore" */,
+				A10000000000000000000800 /* XCLocalSwiftPackageReference "AnnexCore" */,
 			);
 			productRefGroup = A10000000000000000000407 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				A10000000000000000000501 /* MillerDisplay */,
+				A10000000000000000000501 /* AnnexDisplay */,
 			);
 		};
 /* End PBXProject section */
@@ -219,7 +219,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000101 /* MillerDisplayApp.swift in Sources */,
+				A10000000000000000000101 /* AnnexDisplayApp.swift in Sources */,
 				A10000000000000000000102 /* ConnectionState.swift in Sources */,
 				A10000000000000000000103 /* HostDiscovery.swift in Sources */,
 				A10000000000000000000104 /* StreamClient.swift in Sources */,
@@ -284,14 +284,14 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = MillerDisplay/Info.plist;
+				INFOPLIST_FILE = AnnexDisplay/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.miller.display;
+				PRODUCT_BUNDLE_IDENTIFIER = com.annex.display;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
@@ -307,14 +307,14 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = MillerDisplay/Info.plist;
+				INFOPLIST_FILE = AnnexDisplay/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.miller.display;
+				PRODUCT_BUNDLE_IDENTIFIER = com.annex.display;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
@@ -325,7 +325,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		A10000000000000000000601 /* Build configuration list for PBXProject "MillerDisplay" */ = {
+		A10000000000000000000601 /* Build configuration list for PBXProject "AnnexDisplay" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A10000000000000000000701 /* Debug */,
@@ -334,7 +334,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		A10000000000000000000602 /* Build configuration list for PBXNativeTarget "MillerDisplay" */ = {
+		A10000000000000000000602 /* Build configuration list for PBXNativeTarget "AnnexDisplay" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A10000000000000000000703 /* Debug */,
@@ -346,17 +346,17 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		A10000000000000000000800 /* XCLocalSwiftPackageReference "MillerCore" */ = {
+		A10000000000000000000800 /* XCLocalSwiftPackageReference "AnnexCore" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = MillerCore;
+			relativePath = AnnexCore;
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		A10000000000000000000801 /* MillerCore */ = {
+		A10000000000000000000801 /* AnnexCore */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A10000000000000000000800 /* XCLocalSwiftPackageReference "MillerCore" */;
-			productName = MillerCore;
+			package = A10000000000000000000800 /* XCLocalSwiftPackageReference "AnnexCore" */;
+			productName = AnnexCore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

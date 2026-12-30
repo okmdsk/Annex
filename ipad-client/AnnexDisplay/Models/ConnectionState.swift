@@ -1,6 +1,6 @@
 import Combine
 import Foundation
-import MillerCore
+import AnnexCore
 
 enum TransportKind: String, Equatable {
     case usb = "USB-C"
@@ -30,7 +30,7 @@ final class ConnectionState: ObservableObject {
     @Published var streamConfig: StreamConfigPayload?
     @Published var discoveredHosts: [DiscoveredHost] = []
     @Published var manualAddress: String = ""
-    @Published var manualPort: String = "\(MillerWireConstants.defaultTCPPort)"
+    @Published var manualPort: String = "\(AnnexWireConstants.defaultTCPPort)"
     @Published var wifiPin: String = ""
     @Published var touchInputEnabled: Bool = true
     @Published var isUSBListenerReady: Bool = false
@@ -69,7 +69,7 @@ final class ConnectionState: ObservableObject {
 
     func startServices() {
         hostDiscovery.start()
-        streamClient.startUSBListener(port: MillerWireConstants.defaultTCPPort)
+        streamClient.startUSBListener(port: AnnexWireConstants.defaultTCPPort)
     }
 
     func connectToWiFi(address: String, port: UInt16, label: String? = nil) {
@@ -83,7 +83,7 @@ final class ConnectionState: ObservableObject {
     }
 
     func connectManual() {
-        let port = UInt16(manualPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? MillerWireConstants.defaultTCPPort
+        let port = UInt16(manualPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? AnnexWireConstants.defaultTCPPort
         connectToWiFi(address: manualAddress, port: port)
     }
 

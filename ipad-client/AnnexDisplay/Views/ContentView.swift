@@ -1,4 +1,4 @@
-import MillerCore
+import AnnexCore
 import SwiftUI
 
 struct ContentView: View {
@@ -52,7 +52,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity)
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Miller")
+            .navigationTitle("Annex")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Text(appVersion.displayString)
@@ -202,7 +202,7 @@ struct ContentView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "wifi")
                         .foregroundStyle(.secondary)
-                    Text("ホストを検索中…（Windows 側で miller-host.exe を起動してください）")
+                    Text("ホストを検索中…（Windows 側で annex-host.exe を起動してください）")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }

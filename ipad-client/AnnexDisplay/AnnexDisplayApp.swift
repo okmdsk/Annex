@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @main
-struct MillerDisplayApp: App {
+struct AnnexDisplayApp: App {
     @StateObject private var state = ConnectionState()
 
     var body: some Scene {

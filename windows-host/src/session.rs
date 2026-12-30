@@ -1,4 +1,4 @@
-//! Runs a single MillerWire v1 streaming session over USB-C (`usbmuxd`) or Wi-Fi TCP.
+//! Runs a single AnnexWire v1 streaming session over USB-C (`usbmuxd`) or Wi-Fi TCP.
 
 use crate::capture::{enumerate_monitors, set_monitor_resolution, DesktopCapturer, MonitorInfo};
 use crate::encoder::H264Encoder;
@@ -217,7 +217,7 @@ pub fn run_session(
 
     read_stream.set_read_timeout(Some(Duration::from_millis(250)))?;
     let reader_handle = thread::Builder::new()
-        .name("miller-ctrl-rx".to_string())
+        .name("annex-ctrl-rx".to_string())
         .spawn(move || {
             while reader_alive.load(Ordering::Relaxed)
                 && !reader_shutdown.load(Ordering::Relaxed)

@@ -50,8 +50,27 @@ struct DiscoveredHost: Identifiable, Equatable, Hashable {
 }
 
 @MainActor
+final class StreamTelemetry: ObservableObject {
+    @Published var rttMs: Double = 0
+    @Published var fps: Double = 0
+    @Published var bitrateMbps: Double = 0
+    @Published var decodedFrames: UInt64 = 0
+
+    func reset() {
+        rttMs = 0
+        fps = 0
+        bitrateMbps = 0
+        decodedFrames = 0
+    }
+}
+
+@MainActor
 final class ConnectionState: ObservableObject {
-    @Published var phase: ConnectionPhase = .idle
+    @Published var phase: ConnectionPhase = .idle {
+        didSet {
+            updateDiscoveryState()
+        }
+    }
     @Published var selectedProfile: DisplayProfile = .native
     @Published var streamConfig: StreamConfigPayload?
     @Published var discoveredHosts: [DiscoveredHost] = []
@@ -70,12 +89,7 @@ final class ConnectionState: ObservableObject {
         AppStrings(language: language)
     }
 
-    // Telemetry
-    @Published var rttMs: Double = 0
-    @Published var fps: Double = 0
-    @Published var bitrateMbps: Double = 0
-    @Published var decodedFrames: UInt64 = 0
-
+    let telemetry = StreamTelemetry()
     let streamClient = StreamClient()
     let hostDiscovery = HostDiscovery()
     let metalRenderer = MetalVideoRenderer()
@@ -93,7 +107,7 @@ final class ConnectionState: ObservableObject {
     }
 
     init() {
-        streamClient.bind(state: self, renderer: metalRenderer)
+        streamClient.bind(state: self, telemetry: telemetry, renderer: metalRenderer)
         hostDiscovery.onHostsChanged = { [weak self] hosts in
             Task { @MainActor in
                 self?.discoveredHosts = hosts
@@ -103,8 +117,17 @@ final class ConnectionState: ObservableObject {
     }
 
     func startServices() {
-        hostDiscovery.start()
+        updateDiscoveryState()
         streamClient.startUSBListener(port: AnnexWireConstants.defaultTCPPort)
+    }
+
+    private func updateDiscoveryState() {
+        switch phase {
+        case .connecting, .connected:
+            hostDiscovery.stop()
+        case .idle, .failed:
+            hostDiscovery.start()
+        }
     }
 
     func connectToWiFi(address: String, port: UInt16, label: String? = nil) {
@@ -125,9 +148,7 @@ final class ConnectionState: ObservableObject {
     func disconnect() {
         streamClient.disconnectActive()
         streamConfig = nil
-        rttMs = 0
-        fps = 0
-        bitrateMbps = 0
+        telemetry.reset()
         phase = .idle
     }
 

@@ -10,7 +10,7 @@ An ultra-low-latency extended display system that extends your Windows 11 Pro de
 - **`windows-host/` (Rust)**: Captures the extended monitor via DXGI Desktop Duplication, composites the hardware cursor, converts to BT.709 NV12, and streams hardware-encoded H.264 via Windows Media Foundation (NVENC / QuickSync / AMF, with `CMSH264EncoderMFT` fallback).
 - **`ipad-client/AnnexCore/` (Swift Package)**: Shared binary protocol `AnnexWire v1`, H.264 Annex-B → AVCC parser, iPad Air 11-inch (M4) resolution profiles, touch coordinate mapping, and UDP discovery parsing.
 - **`ipad-client/AnnexDisplay/` (Native iPadOS App)**: SwiftUI + **VideoToolbox** hardware decoding + **Metal** zero-copy rendering. Forwards touch, Apple Pencil, two-finger gestures, and trackpad hover back to Windows.
-- **`scripts/`**: PowerShell script that adds `2360×1640 @ 60Hz` to Virtual Display Driver (IddCx / Secure Boot compatible) and checks the firewall and USB-C environment.
+- **`scripts/`**: One-command Windows installer (`install.ps1`) and uninstaller (`uninstall.ps1`) with localization (`i18n/ja.json`), plus the standalone Virtual Display Driver setup script (`setup-vdd.ps1`).
 - **`docs/protocol.md`**: `AnnexWire v1` binary protocol specification.
 
 ### Connection Modes (Both Supported)
@@ -26,11 +26,50 @@ An ultra-low-latency extended display system that extends your Windows 11 Pro de
 
 ## 1. Windows 11 Pro Setup
 
-### (1) Install Virtual Display Driver (Create the 2nd Virtual Monitor)
+### Quick Install (Recommended — One Command)
+Open PowerShell on Windows 11 Pro and run:
+
+```powershell
+irm https://raw.githubusercontent.com/okmdsk/Annex/main/scripts/install.ps1 | iex
+```
+
+The installer automatically elevates to Administrator (accept the UAC prompt) and performs all steps below (safe to re-run anytime to update `annex-host.exe`):
+1. Installs **Virtual Display Driver** (IddCx / Secure Boot compatible) if missing
+2. Adds iPad Air 11-inch (M4) resolutions (`2360×1640@60`, `1770×1230@60`, `1180×820@60`, `1920×1200@60`) to `vdd_settings.xml` (backing up any existing file) and restarts the VDD device
+3. Adds Windows Defender Firewall inbound rules (Private profile only) for TCP `9876` and UDP `9877`
+4. Installs **Apple Devices** via `winget` (for USB-C wired mode) if missing and checks `Apple Mobile Device Service` (`127.0.0.1:27015`)
+5. Downloads `annex-host.exe` from GitHub Releases (with SHA-256 verification) to `%LOCALAPPDATA%\Annex\annex-host.exe`
+6. Creates a **Start Menu** shortcut (`Annex Display Host`, launches with `--tray`)
+
+**Optional flags / environment variables** (when using the one-liner, set env vars before running):
+
+| Parameter (local script) | Env var (one-liner) | Description |
+|---|---|---|
+| `-AutoStart` | `$env:ANNEX_AUTO_START = "1"` | Also add a Startup shortcut to launch automatically on login |
+| `-LocalExe <path>` | `$env:ANNEX_LOCAL_EXE = "<path>"` | Use a local `annex-host.exe` instead of downloading from GitHub Releases |
+| `-SkipVdd` | `$env:ANNEX_SKIP_VDD = "1"` | Skip Virtual Display Driver install and XML configuration |
+| `-SkipAppleDevices` | `$env:ANNEX_SKIP_APPLE_DEVICES = "1"` | Skip Apple Devices install and service check |
+| `-SkipFirewall` | `$env:ANNEX_SKIP_FIREWALL = "1"` | Skip adding Windows Defender Firewall rules |
+| `-Lang <en\|ja>` | `$env:ANNEX_LANG = "en"` | Override installer UI language (defaults to Windows UI language) |
+
+**After installation (manual steps):**
+1. Open **Settings → System → Display**, select the virtual monitor, and set **Extend these displays**, resolution **2360 × 1640**, scale **150% or 200%**, and arrange its position.
+2. Launch **Annex Display Host** from the Start Menu (it stays in the system tray).
+3. Connect your iPad via USB-C (tap **Trust This Computer** on first connection) and open the Annex app.
+
+> **Uninstall**: Run the following in PowerShell (set `$env:ANNEX_KEEP_DATA = "1"` or pass `-KeepData` to keep logs and saved settings):
+> ```powershell
+> irm https://raw.githubusercontent.com/okmdsk/Annex/main/scripts/uninstall.ps1 | iex
+> ```
+> Virtual Display Driver and Apple Devices are left installed in case other apps depend on them; remove them from **Settings → Apps** if no longer needed.
+
+### Manual / Developer Setup (Build from Source)
+
+#### (1) Install Virtual Display Driver (Create the 2nd Virtual Monitor)
 1. Download and install the latest release from [VirtualDrivers/Virtual-Display-Driver Releases](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases) (works with Secure Boot enabled).
 2. Confirm that the default folder `C:\VirtualDisplayDriver` has been created.
 
-### (2) Run the Resolution, Firewall & USB-C Verification Script
+#### (2) Run the Resolution, Firewall & USB-C Verification Script
 Run the following in an elevated (Administrator) PowerShell:
 
 ```powershell
@@ -44,17 +83,17 @@ This script performs the following steps:
 - Adds inbound rules to Windows Defender Firewall (Private profile only) for TCP `9876` and UDP `9877`
 - Checks whether Apple Mobile Device Service (`127.0.0.1:27015`) is running
 
-### (3) Windows Display Settings
+#### (3) Windows Display Settings
 Open **Settings → System → Display**, select the newly added virtual monitor, and configure:
 - Multiple displays: **Extend these displays**
 - Display resolution: **2360 × 1640**
 - Scale: **150% or 200%** (adjust for comfortable text readability)
 - Arrangement: Drag it to match your preferred cursor movement direction (e.g., to the right of your primary monitor)
 
-### (4) Using USB-C Wired Connection
+#### (4) Using USB-C Wired Connection
 Install **Apple Devices** from the Microsoft Store or the desktop version of **iTunes** on Windows, and ensure `Apple Mobile Device Service` is running. On first connection, tap **Trust This Computer** on your iPad.
 
-### (5) Build and Run `annex-host.exe`
+#### (5) Build and Run `annex-host.exe`
 Install Rust (MSVC toolchain) on Windows and run:
 
 ```powershell
@@ -73,6 +112,8 @@ cargo build --release
 # Run in system tray mode (hides console window; logs written to file)
 .\target\release\annex-host.exe --tray
 ```
+
+> **Automated Releases**: Pushing a `v*` tag triggers [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml) to run tests, build `annex-host.exe` on Windows, and publish it with `annex-host.exe.sha256` to GitHub Releases.
 
 #### System Tray GUI Controls
 When `annex-host.exe` runs (even without `--tray`), an icon appears in the notification area. Click it to control the host without restarting or passing CLI flags:
@@ -97,8 +138,8 @@ When `annex-host.exe` runs (even without `--tray`), an icon appears in the notif
 | `--no-input` | Disabled | Disable forwarding touch/mouse input from the iPad |
 | `--tray` | Disabled | Hide the console window and run in the system tray (logs written to file) |
 
-#### Removing Firewall Rules (Uninstall)
-To remove the inbound rules added by `scripts\setup-vdd.ps1`, run the following in an elevated PowerShell:
+#### Removing Firewall Rules Manually
+If you only need to remove the inbound rules added by `setup-vdd.ps1` / `install.ps1`, run the following in an elevated PowerShell:
 
 ```powershell
 Remove-NetFirewallRule -DisplayName "Annex Display Host (TCP)", "Annex Display Host Discovery (UDP)"
@@ -180,7 +221,7 @@ Windows 11 Pro の画面を **iPad Air 11-inch (M4)**（`2360×1640 @ 60Hz`, 264
 - **`windows-host/`（Rust）**: DXGI Desktop Duplication で拡張モニターを取得し、ハードウェアカーソル合成・BT.709 NV12 変換・Windows Media Foundation ハードウェア H.264 エンコード（NVENC / QuickSync / AMF、フォールバックは `CMSH264EncoderMFT`）を行って送信します。
 - **`ipad-client/AnnexCore/`（Swift Package）**: 共通バイナリプロトコル `AnnexWire v1`、H.264 Annex-B → AVCC パーサ、iPad Air 11-inch (M4) 解像度プロファイル、タッチ座標マッピング、UDP ディスカバリー解析。
 - **`ipad-client/AnnexDisplay/`（ネイティブ iPadOS アプリ）**: SwiftUI + **VideoToolbox** ハードウェアデコード + **Metal** ゼロコピー描画。タッチ・Apple Pencil・2本指操作・トラックパッドホバーを Windows へ転送します。
-- **`scripts/`**: Virtual Display Driver（IddCx / Secure Boot 対応）に `2360×1640 @ 60Hz` を追加し、ファイアウォールと USB-C 環境を確認する PowerShell スクリプト。
+- **`scripts/`**: ワンコマンド Windows インストーラー（`install.ps1`）・アンインストーラー（`uninstall.ps1`）・日本語リソース（`i18n/ja.json`）、および単体の Virtual Display Driver 設定スクリプト（`setup-vdd.ps1`）。
 - **`docs/protocol.md`**: `AnnexWire v1` バイナリプロトコル仕様。
 
 ### 接続方式（両対応）
@@ -196,11 +237,50 @@ Windows 11 Pro の画面を **iPad Air 11-inch (M4)**（`2360×1640 @ 60Hz`, 264
 
 ## 1. Windows 11 Pro 側セットアップ
 
-### (1) Virtual Display Driver の導入（2 画面目の仮想モニターを作成）
+### クイックインストール（推奨・1 コマンド）
+Windows 11 Pro で PowerShell を開き、次の 1 行を実行します。
+
+```powershell
+irm https://raw.githubusercontent.com/okmdsk/Annex/main/scripts/install.ps1 | iex
+```
+
+自動で管理者権限へ昇格（UAC ダイアログを承認）し、以下をまとめて実行します（再実行すれば `annex-host.exe` を最新版へ更新できます）。
+1. **Virtual Display Driver**（IddCx / Secure Boot 対応）を自動導入（未導入時のみ）
+2. `vdd_settings.xml` をバックアップして iPad Air 11-inch (M4) 用解像度（`2360×1640@60`, `1770×1230@60`, `1180×820@60`, `1920×1200@60`）を追加し、VDD デバイスを再起動
+3. Windows Defender Firewall（Private プロファイルのみ）に TCP `9876` / UDP `9877` の受信ルールを追加
+4. `winget` で **Apple Devices** を自動導入（USB-C 有線モード用、未導入時のみ）し、`Apple Mobile Device Service` (`127.0.0.1:27015`) を確認
+5. GitHub Releases から `annex-host.exe` をダウンロード（SHA-256 検証付き）し、`%LOCALAPPDATA%\Annex\annex-host.exe` へ配置
+6. スタートメニューに **Annex Display Host** ショートカット（`--tray` 起動）を作成
+
+**主なオプション / 環境変数**（ワンライナー実行時は事前に環境変数を指定します）:
+
+| 引数（ローカル実行時） | 環境変数（ワンライナー時） | 説明 |
+|---|---|---|
+| `-AutoStart` | `$env:ANNEX_AUTO_START = "1"` | スタートアップにも登録してログイン時に自動起動 |
+| `-LocalExe <path>` | `$env:ANNEX_LOCAL_EXE = "<path>"` | GitHub Releases ではなくローカルの `annex-host.exe` を配置 |
+| `-SkipVdd` | `$env:ANNEX_SKIP_VDD = "1"` | Virtual Display Driver の導入・設定をスキップ |
+| `-SkipAppleDevices` | `$env:ANNEX_SKIP_APPLE_DEVICES = "1"` | Apple Devices の導入・確認をスキップ |
+| `-SkipFirewall` | `$env:ANNEX_SKIP_FIREWALL = "1"` | Firewall ルールの追加をスキップ |
+| `-Lang <en\|ja>` | `$env:ANNEX_LANG = "en"` | インストーラーの表示言語を指定（既定は OS 言語） |
+
+**インストール後の手動手順:**
+1. Windows の **設定 → システム → ディスプレイ** で仮想モニターを選択し、**表示画面を拡張する**・解像度 **2360 × 1640**・拡大/縮小 **150% または 200%**・画面配置を設定します。
+2. スタートメニューから **Annex Display Host** を起動します（システムトレイに常駐します）。
+3. iPad を USB-C ケーブルで接続し（初回は「このコンピュータを信頼」をタップ）、iPad の Annex アプリを開きます。
+
+> **アンインストール**: PowerShell で次を実行します（ログ・設定を残す場合は `$env:ANNEX_KEEP_DATA = "1"` または `-KeepData`）。
+> ```powershell
+> irm https://raw.githubusercontent.com/okmdsk/Annex/main/scripts/uninstall.ps1 | iex
+> ```
+> 他アプリが利用している可能性があるため、Virtual Display Driver と Apple Devices は残されます。不要な場合は **設定 → アプリ** から削除してください。
+
+### 手動 / 開発者向けセットアップ（ソースからビルド）
+
+#### (1) Virtual Display Driver の導入（2 画面目の仮想モニターを作成）
 1. [VirtualDrivers/Virtual-Display-Driver Releases](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases) から最新版をダウンロードしてインストールします（Secure Boot 有効のまま導入できます）。
 2. 既定のフォルダ `C:\VirtualDisplayDriver` が作成されたことを確認します。
 
-### (2) 解像度・ファイアウォール・USB-C 確認スクリプトを実行
+#### (2) 解像度・ファイアウォール・USB-C 確認スクリプトを実行
 管理者権限の PowerShell で次を実行します。
 
 ```powershell
@@ -214,17 +294,17 @@ Set-ExecutionPolicy -Scope Process Bypass
 - Windows Defender Firewall（Private プロファイルのみ）に TCP `9876` / UDP `9877` の受信ルールを追加
 - Apple Mobile Device Service (`127.0.0.1:27015`) の稼働チェック
 
-### (3) Windows ディスプレイ設定
+#### (3) Windows ディスプレイ設定
 Windows の **設定 → システム → ディスプレイ** で追加された仮想モニターを選択し、次のように設定します。
 - マルチディスプレイ: **表示画面を拡張する**
 - 解像度: **2360 × 1640**
 - 拡大/縮小: **150% または 200%**（文字の見やすさに応じて調整）
 - 配置: 普段のマウス移動方向に合う位置（例: メイン画面の右側）にドラッグ
 
-### (4) USB-C 有線接続を使う場合
+#### (4) USB-C 有線接続を使う場合
 Windows に **Microsoft Store 版「Apple Devices」** または **デスクトップ版 iTunes** をインストールし、`Apple Mobile Device Service` が起動している状態にしてください。初回接続時は iPad 画面で「このコンピュータを信頼」をタップします。
 
-### (5) `annex-host.exe` のビルドと起動
+#### (5) `annex-host.exe` のビルドと起動
 Windows に Rust（MSVC ツールチェーン）をインストールし、以下を実行します。
 
 ```powershell
@@ -243,6 +323,8 @@ cargo build --release
 # システムトレイ常駐モード（コンソール非表示・ダブルクリック運用向け）
 .\target\release\annex-host.exe --tray
 ```
+
+> **自動リリース**: `v*` タグを push すると [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml) が Windows 上でテストとビルドを行い、`annex-host.exe` と `annex-host.exe.sha256` を GitHub Releases に公開します。
 
 #### システムトレイ GUI 操作
 `annex-host.exe` を起動すると（`--tray` なしでも）通知領域にアイコンが表示されます。アイコンをクリックすると、再起動や CLI 引数なしで以下を操作できます。
@@ -267,8 +349,8 @@ cargo build --release
 | `--no-input` | 無効 | iPad からのタッチ/マウス入力転送を無効化 |
 | `--tray` | 無効 | コンソールウィンドウを非表示にしてシステムトレイ常駐で起動（ログはファイル出力） |
 
-#### ファイアウォールルールの削除（アンインストール時）
-`scripts\setup-vdd.ps1` が追加した受信ルールを削除する場合は、管理者権限の PowerShell で次を実行します。
+#### ファイアウォールルールのみ手動で削除する場合
+`setup-vdd.ps1` / `install.ps1` が追加した受信ルールのみを削除する場合は、管理者権限の PowerShell で次を実行します。
 
 ```powershell
 Remove-NetFirewallRule -DisplayName "Annex Display Host (TCP)", "Annex Display Host Discovery (UDP)"

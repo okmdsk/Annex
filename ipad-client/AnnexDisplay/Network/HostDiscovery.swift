@@ -10,6 +10,7 @@ final class HostDiscovery {
     private let queue = DispatchQueue(label: "com.annex.display.discovery", qos: .utility)
     private var sock: Int32 = -1
     private var isRunning = false
+    private var generation: UInt64 = 0
     private var hosts: [String: DiscoveredHost] = [:]
     private var cleanupTimer: DispatchSourceTimer?
 
@@ -31,6 +32,7 @@ final class HostDiscovery {
         queue.async { [weak self] in
             guard let self else { return }
             self.isRunning = false
+            self.generation &+= 1
             self.cleanupTimer?.cancel()
             self.cleanupTimer = nil
             if self.sock >= 0 {
@@ -70,6 +72,8 @@ final class HostDiscovery {
 
         sock = fd
         isRunning = true
+        generation &+= 1
+        let activeGeneration = generation
 
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 2.0, repeating: 2.0)
@@ -80,11 +84,11 @@ final class HostDiscovery {
         cleanupTimer = timer
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.receiveLoop(fd: fd)
+            self?.receiveLoop(fd: fd, generation: activeGeneration)
         }
     }
 
-    private func receiveLoop(fd: Int32) {
+    private func receiveLoop(fd: Int32, generation: UInt64) {
         var buffer = [UInt8](repeating: 0, count: 1024)
         var senderAddr = sockaddr_in()
         var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
@@ -121,7 +125,7 @@ final class HostDiscovery {
                 lastSeen: Date()
             )
             queue.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.isRunning, self.generation == generation else { return }
                 self.hosts[host.id] = host
                 self.emitHosts()
             }

@@ -3,18 +3,38 @@ import AnnexCore
 import Network
 import UIKit
 
-/// Dual-transport AnnexWire v1 client:
+private struct PendingVideoFrame {
+    let data: Data
+    let timestampUs: UInt64
+}
+
+/// Dual-transport AnnexWire v1 client with separated receive, decode, and input-send queues:
 /// - Listens on local TCP port 9876 for incoming USB-C (`usbmuxd`) connections from Windows.
 /// - Connects outbound over Wi-Fi (LAN) to the selected Windows host.
 final class StreamClient {
     private let networkQueue = DispatchQueue(label: "com.annex.display.network", qos: .userInteractive)
+    private let decodeQueue = DispatchQueue(label: "com.annex.display.decode", qos: .userInteractive)
+    private let sendQueue = DispatchQueue(label: "com.annex.display.send", qos: .userInteractive)
     private let decoder = H264HardwareDecoder()
 
     private weak var state: ConnectionState?
+    private weak var telemetry: StreamTelemetry?
     private weak var renderer: MetalVideoRenderer?
 
     private var listener: NWListener?
     private var activeConnection: NWConnection?
+    private let connectionLock = NSLock()
+    private var outboundConnection: NWConnection?
+
+    private let decodeLock = NSLock()
+    private var pendingFrames: [PendingVideoFrame] = []
+    private var pendingFrameHead = 0
+    private var decodeScheduled = false
+    private var decodeGeneration: UInt64 = 0
+
+    private let statsLock = NSLock()
+    private var lastFrameCount: UInt64 = 0
+
     private var activeTransport: TransportKind?
     private var activePin: String = ""
     private var activeHostLabel: String = ""
@@ -22,7 +42,6 @@ final class StreamClient {
     private var pingTimer: DispatchSourceTimer?
 
     private let sessionStartNs = DispatchTime.now().uptimeNanoseconds
-    private var lastFrameCount: UInt64 = 0
     private var bytesInWindow: UInt64 = 0
     private var framesInWindow: UInt64 = 0
     private var statsWindowStart = DispatchTime.now().uptimeNanoseconds
@@ -33,12 +52,16 @@ final class StreamClient {
         }
     }
 
-    func bind(state: ConnectionState, renderer: MetalVideoRenderer) {
+    func bind(state: ConnectionState, telemetry: StreamTelemetry, renderer: MetalVideoRenderer) {
         self.state = state
+        self.telemetry = telemetry
         self.renderer = renderer
         decoder.onFrameDecoded = { [weak self] pixelBuffer in
-            self?.renderer?.enqueue(pixelBuffer: pixelBuffer)
-            self?.lastFrameCount &+= 1
+            guard let self else { return }
+            self.renderer?.enqueue(pixelBuffer: pixelBuffer)
+            self.statsLock.lock()
+            self.lastFrameCount &+= 1
+            self.statsLock.unlock()
         }
     }
 
@@ -137,7 +160,7 @@ final class StreamClient {
     }
 
     func requestKeyframe() {
-        networkQueue.async { [weak self] in
+        sendQueue.async { [weak self] in
             guard let self else { return }
             let pkt = AnnexPacket(msgType: .requestKeyframe, timestampUs: self.monotonicUs())
             self.send(packet: pkt)
@@ -145,7 +168,7 @@ final class StreamClient {
     }
 
     func sendInput(_ event: InputEventPayload) {
-        networkQueue.async { [weak self] in
+        sendQueue.async { [weak self] in
             guard let self else { return }
             let pkt = AnnexPacket(
                 msgType: .inputEvent,
@@ -164,10 +187,14 @@ final class StreamClient {
         explicitProfile: DisplayProfile? = nil
     ) {
         activeConnection = connection
+        connectionLock.lock()
+        outboundConnection = connection
+        connectionLock.unlock()
+
         activePin = pin
         activeHostLabel = hostLabel
         frameBuffer.reset()
-        decoder.reset()
+        resetDecoderPipeline()
         framesInWindow = 0
         bytesInWindow = 0
         statsWindowStart = DispatchTime.now().uptimeNanoseconds
@@ -210,6 +237,11 @@ final class StreamClient {
     private func teardownActiveConnection() {
         pingTimer?.cancel()
         pingTimer = nil
+
+        connectionLock.lock()
+        outboundConnection = nil
+        connectionLock.unlock()
+
         if let conn = activeConnection {
             conn.stateUpdateHandler = nil
             conn.cancel()
@@ -219,7 +251,72 @@ final class StreamClient {
         activePin = ""
         activeHostLabel = ""
         frameBuffer.reset()
-        decoder.reset()
+        resetDecoderPipeline()
+        renderer?.clear()
+    }
+
+    private func resetDecoderPipeline() {
+        decodeLock.lock()
+        decodeGeneration &+= 1
+        pendingFrames.removeAll(keepingCapacity: true)
+        pendingFrameHead = 0
+        decodeScheduled = false
+        decodeLock.unlock()
+
+        decodeQueue.async { [weak self] in
+            self?.decoder.reset()
+        }
+    }
+
+    private func enqueueVideoFrame(_ data: Data, timestampUs: UInt64, isKeyframe: Bool) {
+        var shouldSchedule = false
+        var generation: UInt64 = 0
+
+        decodeLock.lock()
+        if isKeyframe {
+            // Drop any stale queued frames so the decoder jumps straight to the newest IDR.
+            pendingFrames.removeAll(keepingCapacity: true)
+            pendingFrameHead = 0
+        }
+        pendingFrames.append(PendingVideoFrame(data: data, timestampUs: timestampUs))
+        if !decodeScheduled {
+            decodeScheduled = true
+            shouldSchedule = true
+            generation = decodeGeneration
+        }
+        decodeLock.unlock()
+
+        if shouldSchedule {
+            decodeQueue.async { [weak self] in
+                self?.drainDecodeQueue(generation: generation)
+            }
+        }
+    }
+
+    private func drainDecodeQueue(generation: UInt64) {
+        while true {
+            decodeLock.lock()
+            guard generation == decodeGeneration else {
+                decodeLock.unlock()
+                return
+            }
+            guard pendingFrameHead < pendingFrames.count else {
+                pendingFrames.removeAll(keepingCapacity: true)
+                pendingFrameHead = 0
+                decodeScheduled = false
+                decodeLock.unlock()
+                return
+            }
+            let frame = pendingFrames[pendingFrameHead]
+            pendingFrameHead += 1
+            if pendingFrameHead == pendingFrames.count {
+                pendingFrames.removeAll(keepingCapacity: true)
+                pendingFrameHead = 0
+            }
+            decodeLock.unlock()
+
+            decoder.decode(annexB: frame.data, timestampUs: frame.timestampUs)
+        }
     }
 
     private func sendHello(profile: DisplayProfile) {
@@ -232,13 +329,13 @@ final class StreamClient {
         )
         if let payload = try? hello.encode() {
             let pkt = AnnexPacket(msgType: .hello, timestampUs: monotonicUs(), payload: payload)
-            send(packet: pkt)
+            enqueueSend(packet: pkt)
         }
     }
 
     private func startPingTimer() {
         pingTimer?.cancel()
-        let timer = DispatchSource.makeTimerSource(queue: networkQueue)
+        let timer = DispatchSource.makeTimerSource(queue: sendQueue)
         timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
         timer.setEventHandler { [weak self] in
             guard let self else { return }
@@ -249,8 +346,17 @@ final class StreamClient {
         pingTimer = timer
     }
 
+    private func enqueueSend(packet: AnnexPacket) {
+        sendQueue.async { [weak self] in
+            self?.send(packet: packet)
+        }
+    }
+
     private func send(packet: AnnexPacket) {
-        guard let conn = activeConnection, let data = try? packet.encode() else { return }
+        connectionLock.lock()
+        let conn = outboundConnection
+        connectionLock.unlock()
+        guard let conn, let data = try? packet.encode() else { return }
         conn.send(content: data, completion: .contentProcessed { _ in })
     }
 
@@ -308,7 +414,7 @@ final class StreamClient {
             }
             let digest = AnnexAuth.computeResponse(pin: activePin, nonce: packet.payload)
             let resp = AnnexPacket(msgType: .authResponse, timestampUs: monotonicUs(), payload: digest)
-            send(packet: resp)
+            enqueueSend(packet: resp)
         case .authResult:
             guard let result = try? AuthResultPayload.decode(from: packet.payload),
                   result.status == AnnexWireConstants.authStatusOK
@@ -336,17 +442,18 @@ final class StreamClient {
         case .videoFrame:
             bytesInWindow &+= UInt64(packet.payload.count)
             framesInWindow &+= 1
-            decoder.decode(annexB: packet.payload, timestampUs: packet.timestampUs)
+            let isKeyframe = (packet.flags & AnnexWireConstants.videoFlagKeyframe) != 0
+            enqueueVideoFrame(packet.payload, timestampUs: packet.timestampUs, isKeyframe: isKeyframe)
             updateStatsIfNeeded()
         case .ping:
             let pong = AnnexPacket(msgType: .pong, timestampUs: packet.timestampUs)
-            send(packet: pong)
+            enqueueSend(packet: pong)
         case .pong:
             let nowUs = monotonicUs()
             if nowUs >= packet.timestampUs {
                 let rtt = Double(nowUs - packet.timestampUs) / 1000.0
                 Task { @MainActor in
-                    self.state?.rttMs = rtt
+                    self.telemetry?.rttMs = rtt
                 }
             }
         case .hello, .inputEvent, .requestKeyframe, .authResponse:
@@ -361,16 +468,18 @@ final class StreamClient {
 
         let fps = Double(framesInWindow) / elapsedSec
         let mbps = (Double(bytesInWindow) * 8.0) / (elapsedSec * 1_000_000.0)
+        statsLock.lock()
         let decoded = lastFrameCount
+        statsLock.unlock()
 
         framesInWindow = 0
         bytesInWindow = 0
         statsWindowStart = nowNs
 
         Task { @MainActor in
-            self.state?.fps = fps
-            self.state?.bitrateMbps = mbps
-            self.state?.decodedFrames = decoded
+            self.telemetry?.fps = fps
+            self.telemetry?.bitrateMbps = mbps
+            self.telemetry?.decodedFrames = decoded
         }
     }
 

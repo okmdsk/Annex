@@ -264,4 +264,96 @@ struct AnnexCoreTests {
         #expect(en.hudDisconnect != ja.hudDisconnect)
         #expect(en.hudToggleLanguage != ja.hudToggleLanguage)
     }
+
+    @Test("FrameBuffer sliding cursor compacts across >128 KiB stream")
+    func frameBufferSlidingCursorAndCompaction() throws {
+        var deframer = PacketFrameBuffer()
+        let payloadSize = 10_000
+        let packetCount = 18 // 18 * ~10,020 bytes > 180 KiB (triggers compaction threshold at 64 KiB)
+        var expected: [AnnexPacket] = []
+        var wire = Data()
+
+        for i in 0..<packetCount {
+            let pattern = UInt8(i & 0xFF)
+            let payload = Data((0..<payloadSize).map { UInt8(($0 + Int(pattern)) & 0xFF) })
+            let pkt = AnnexPacket(msgType: .videoFrame, flags: i % 5 == 0 ? 0x01 : 0x00, timestampUs: UInt64(i * 16_666), payload: payload)
+            expected.append(pkt)
+            wire.append(try pkt.encode())
+        }
+
+        // Feed in 7,000-byte chunks so reads split headers and payloads across compaction boundaries
+        var received: [AnnexPacket] = []
+        var cursor = 0
+        while cursor < wire.count {
+            let end = min(cursor + 7_000, wire.count)
+            deframer.append(wire[cursor..<end])
+            while let pkt = try deframer.nextPacket() {
+                received.append(pkt)
+            }
+            cursor = end
+        }
+        #expect(received == expected)
+
+        // Feed all coalesced and verify again after reset
+        deframer.reset()
+        deframer.append(wire)
+        var receivedCoalesced: [AnnexPacket] = []
+        while let pkt = try deframer.nextPacket() {
+            receivedCoalesced.append(pkt)
+        }
+        #expect(receivedCoalesced == expected)
+    }
+
+    @Test("H.264 scanAccessUnit and writeAVCC match parseAccessUnit")
+    func h264ScanAndWriteAVCCMatchParseAccessUnit() {
+        // Keyframe with AUD, SPS, PPS, SEI, and two IDR slices mixing 3- and 4-byte start codes
+        var keyframe = Data()
+        keyframe.append(contentsOf: [0, 0, 0, 1, 0x09, 0xF0])                      // AUD (skipped)
+        keyframe.append(contentsOf: [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x29])          // SPS
+        keyframe.append(contentsOf: [0, 0, 1, 0x68, 0xEE, 0x3C, 0x80])             // PPS (3-byte SC)
+        keyframe.append(contentsOf: [0, 0, 1, 0x06, 0x05, 0x01, 0xAA])             // SEI (skipped)
+        keyframe.append(contentsOf: [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x01, 0x02])    // IDR slice 1
+        keyframe.append(contentsOf: [0, 0, 1, 0x65, 0x99, 0x03, 0x04])             // IDR slice 2
+
+        let parsedKF = H264AnnexBParser.parseAccessUnit(keyframe)
+        let scannedKF = H264AnnexBParser.scanAccessUnit(keyframe)
+        #expect(scannedKF.isKeyframe == parsedKF.isKeyframe)
+        #expect(scannedKF.avccByteCount == parsedKF.avccSampleData.count)
+        if let spsR = scannedKF.spsRange {
+            #expect(Data(keyframe[spsR]) == parsedKF.sps)
+        } else {
+            Issue.record("Expected spsRange")
+        }
+        if let ppsR = scannedKF.ppsRange {
+            #expect(Data(keyframe[ppsR]) == parsedKF.pps)
+        } else {
+            Issue.record("Expected ppsRange")
+        }
+
+        var outKF = Data(count: scannedKF.avccByteCount)
+        let writtenKF = outKF.withUnsafeMutableBytes { raw -> Int in
+            H264AnnexBParser.writeAVCC(from: keyframe, scanned: scannedKF, into: raw.baseAddress!)
+        }
+        #expect(writtenKF == parsedKF.avccSampleData.count)
+        #expect(outKF == parsedKF.avccSampleData)
+
+        // Non-IDR P-frame
+        var pFrame = Data()
+        pFrame.append(contentsOf: [0, 0, 0, 1, 0x09, 0x30])                        // AUD (skipped)
+        pFrame.append(contentsOf: [0, 0, 0, 1, 0x41, 0x9A, 0x22, 0x33, 0x44])      // non-IDR
+
+        let parsedP = H264AnnexBParser.parseAccessUnit(pFrame)
+        let scannedP = H264AnnexBParser.scanAccessUnit(pFrame)
+        #expect(!scannedP.isKeyframe)
+        #expect(scannedP.spsRange == nil)
+        #expect(scannedP.ppsRange == nil)
+        #expect(scannedP.avccByteCount == parsedP.avccSampleData.count)
+
+        var outP = Data(count: scannedP.avccByteCount)
+        let writtenP = outP.withUnsafeMutableBytes { raw -> Int in
+            H264AnnexBParser.writeAVCC(from: pFrame, scanned: scannedP, into: raw.baseAddress!)
+        }
+        #expect(writtenP == parsedP.avccSampleData.count)
+        #expect(outP == parsedP.avccSampleData)
+    }
 }

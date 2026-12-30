@@ -58,15 +58,7 @@ struct DisplayCanvasView: View {
                             .lineLimit(1)
                             .fixedSize()
                     }
-                    Text(String(format: "%.0f fps", state.fps))
-                        .font(.caption.monospacedDigit())
-                        .lineLimit(1)
-                        .fixedSize()
-                    Text(String(format: "%.1f ms", state.rttMs))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(state.rttMs < 15 ? .green : (state.rttMs < 35 ? .yellow : .orange))
-                        .lineLimit(1)
-                        .fixedSize()
+                    HUDTelemetryView(telemetry: state.telemetry)
 
                     Text(appVersion.displayString)
                         .font(.caption2.monospaced())
@@ -140,5 +132,23 @@ struct DisplayCanvasView: View {
         .padding(.vertical, hudExpanded ? 6 : 2)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
+    }
+}
+
+private struct HUDTelemetryView: View {
+    @ObservedObject var telemetry: StreamTelemetry
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(String(format: "%.0f fps", telemetry.fps))
+                .font(.caption.monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
+            Text(String(format: "%.1f ms", telemetry.rttMs))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(telemetry.rttMs < 15 ? .green : (telemetry.rttMs < 35 ? .yellow : .orange))
+                .lineLimit(1)
+                .fixedSize()
+        }
     }
 }

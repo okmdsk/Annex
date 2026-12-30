@@ -27,10 +27,15 @@ final class H264HardwareDecoder {
     }
 
     func decode(annexB: Data, timestampUs: UInt64) {
-        let parsed = H264AnnexBParser.parseAccessUnit(annexB)
+        let scanned = H264AnnexBParser.scanAccessUnit(annexB)
 
-        if let sps = parsed.sps, let pps = parsed.pps {
-            if sps != currentSPS || pps != currentPPS || decompressionSession == nil {
+        if let spsRange = scanned.spsRange, let ppsRange = scanned.ppsRange {
+            let spsMatches = matches(currentSPS, data: annexB, range: spsRange)
+            let ppsMatches = matches(currentPPS, data: annexB, range: ppsRange)
+            if !spsMatches || !ppsMatches || decompressionSession == nil {
+                let base = annexB.startIndex
+                let sps = Data(annexB[(base + spsRange.lowerBound)..<(base + spsRange.upperBound)])
+                let pps = Data(annexB[(base + ppsRange.lowerBound)..<(base + ppsRange.upperBound)])
                 currentSPS = sps
                 currentPPS = pps
                 recreateSession(sps: sps, pps: pps)
@@ -43,18 +48,17 @@ final class H264HardwareDecoder {
         }
 
         if awaitingKeyframe {
-            guard parsed.isKeyframe else {
+            guard scanned.isKeyframe else {
                 onKeyframeRequested?()
                 return
             }
             awaitingKeyframe = false
         }
 
-        guard !parsed.avccSampleData.isEmpty else { return }
+        let dataCount = scanned.avccByteCount
+        guard dataCount > 0 else { return }
 
         var blockBuffer: CMBlockBuffer?
-        let dataCount = parsed.avccSampleData.count
-
         let statusCreate = CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
             memoryBlock: nil,
@@ -63,21 +67,28 @@ final class H264HardwareDecoder {
             customBlockSource: nil,
             offsetToData: 0,
             dataLength: dataCount,
-            flags: 0,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
             blockBufferOut: &blockBuffer
         )
         guard statusCreate == kCMBlockBufferNoErr, let block = blockBuffer else { return }
 
-        let copyStatus = parsed.avccSampleData.withUnsafeBytes { rawBuf -> OSStatus in
-            guard let base = rawBuf.baseAddress else { return -1 }
-            return CMBlockBufferReplaceDataBytes(
-                with: base,
-                blockBuffer: block,
-                offsetIntoDestination: 0,
-                dataLength: dataCount
-            )
-        }
-        guard copyStatus == kCMBlockBufferNoErr else { return }
+        var totalLen = 0
+        var dataPtr: UnsafeMutablePointer<CChar>?
+        let ptrStatus = CMBlockBufferGetDataPointer(
+            block,
+            atOffset: 0,
+            lengthAtOffsetOut: nil,
+            totalLengthOut: &totalLen,
+            dataPointerOut: &dataPtr
+        )
+        guard ptrStatus == kCMBlockBufferNoErr, let dataPtr, totalLen >= dataCount else { return }
+
+        let written = H264AnnexBParser.writeAVCC(
+            from: annexB,
+            scanned: scanned,
+            into: UnsafeMutableRawPointer(dataPtr)
+        )
+        guard written == dataCount else { return }
 
         var sampleBuffer: CMSampleBuffer?
         var timing = CMSampleTimingInfo(
@@ -157,6 +168,7 @@ final class H264HardwareDecoder {
         let destAttributes: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferMetalCompatibilityKey: true,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
         ]
 
         var callbackRecord = VTDecompressionOutputCallbackRecord(
@@ -183,6 +195,18 @@ final class H264HardwareDecoder {
 
         VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         decompressionSession = session
+    }
+
+    private func matches(_ existing: Data?, data: Data, range: Range<Int>) -> Bool {
+        guard let existing, existing.count == range.count else { return false }
+        return existing.withUnsafeBytes { existingRaw in
+            data.withUnsafeBytes { dataRaw in
+                guard let a = existingRaw.baseAddress, let b = dataRaw.baseAddress else {
+                    return existing.isEmpty && range.isEmpty
+                }
+                return memcmp(a, b.advanced(by: range.lowerBound), range.count) == 0
+            }
+        }
     }
 
     private func invalidateSession() {

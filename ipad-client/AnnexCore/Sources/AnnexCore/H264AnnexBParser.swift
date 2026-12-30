@@ -55,39 +55,182 @@ public struct H264ParsedAccessUnit: Sendable, Equatable {
     }
 }
 
+public struct H264ScannedAccessUnit: Sendable, Equatable {
+    public var spsRange: Range<Int>?
+    public var ppsRange: Range<Int>?
+    public var vclRanges: [Range<Int>]
+    public var avccByteCount: Int
+    public var isKeyframe: Bool
+
+    public init(
+        spsRange: Range<Int>?,
+        ppsRange: Range<Int>?,
+        vclRanges: [Range<Int>],
+        avccByteCount: Int,
+        isKeyframe: Bool
+    ) {
+        self.spsRange = spsRange
+        self.ppsRange = ppsRange
+        self.vclRanges = vclRanges
+        self.avccByteCount = avccByteCount
+        self.isKeyframe = isKeyframe
+    }
+}
+
 /// Splits H.264 Annex-B bitstreams (`00 00 00 01` or `00 00 01`) into NAL units
 /// and formats VCL slices into 4-byte big-endian AVCC length-prefixed samples for VideoToolbox.
 public enum H264AnnexBParser {
+    private static func scanNALRanges(_ annexB: Data) -> [Range<Int>] {
+        annexB.withUnsafeBytes { raw in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return [] }
+            let count = raw.count
+            var ranges: [Range<Int>] = []
+            var i = 0
+            var nalStart: Int?
+
+            while i < count {
+                if bytes[i] != 0 {
+                    i += 1
+                    continue
+                }
+                let scLen: Int
+                if i + 3 < count && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 1 {
+                    scLen = 4
+                } else if i + 2 < count && bytes[i + 1] == 0 && bytes[i + 2] == 1 {
+                    scLen = 3
+                } else {
+                    i += 1
+                    continue
+                }
+
+                if let start = nalStart, start < i {
+                    ranges.append(start..<i)
+                }
+                nalStart = i + scLen
+                i += scLen
+            }
+
+            if let start = nalStart, start < count {
+                ranges.append(start..<count)
+            }
+
+            return ranges
+        }
+    }
+
     public static func splitNALUnits(_ annexB: Data) -> [H264NALUnit] {
-        let bytes = Array(annexB)
-        let count = bytes.count
-        var nals: [H264NALUnit] = []
-        var i = 0
-        var nalStart: Int?
+        let base = annexB.startIndex
+        return scanNALRanges(annexB).map { range in
+            H264NALUnit(data: Data(annexB[(base + range.lowerBound)..<(base + range.upperBound)]))
+        }
+    }
 
-        while i < count {
-            let scLen: Int
-            if i + 3 < count && bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 1 {
-                scLen = 4
-            } else if i + 2 < count && bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1 {
-                scLen = 3
-            } else {
-                i += 1
-                continue
+    /// Scans an Annex-B access unit without allocating any `Data` copies.
+    public static func scanAccessUnit(_ annexB: Data) -> H264ScannedAccessUnit {
+        annexB.withUnsafeBytes { raw in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else {
+                return H264ScannedAccessUnit(
+                    spsRange: nil,
+                    ppsRange: nil,
+                    vclRanges: [],
+                    avccByteCount: 0,
+                    isKeyframe: false
+                )
+            }
+            let count = raw.count
+            var spsRange: Range<Int>?
+            var ppsRange: Range<Int>?
+            var vclRanges: [Range<Int>] = []
+            var avccByteCount = 0
+            var isKeyframe = false
+
+            @inline(__always)
+            func recordNAL(_ start: Int, _ end: Int) {
+                guard start < end else { return }
+                let nalType = H264NALType(rawNALType: bytes[start])
+                switch nalType {
+                case .sps:
+                    spsRange = start..<end
+                case .pps:
+                    ppsRange = start..<end
+                case .idrSlice:
+                    isKeyframe = true
+                    vclRanges.append(start..<end)
+                    avccByteCount += 4 + (end - start)
+                case .nonIDRSlice:
+                    vclRanges.append(start..<end)
+                    avccByteCount += 4 + (end - start)
+                default:
+                    break
+                }
             }
 
-            if let start = nalStart, start < i {
-                nals.append(H264NALUnit(data: Data(bytes[start..<i])))
+            var i = 0
+            var nalStart: Int?
+            while i < count {
+                if bytes[i] != 0 {
+                    i += 1
+                    continue
+                }
+                let scLen: Int
+                if i + 3 < count && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 1 {
+                    scLen = 4
+                } else if i + 2 < count && bytes[i + 1] == 0 && bytes[i + 2] == 1 {
+                    scLen = 3
+                } else {
+                    i += 1
+                    continue
+                }
+
+                if let start = nalStart {
+                    recordNAL(start, i)
+                }
+                nalStart = i + scLen
+                i += scLen
             }
-            nalStart = i + scLen
-            i += scLen
-        }
 
-        if let start = nalStart, start < count {
-            nals.append(H264NALUnit(data: Data(bytes[start..<count])))
-        }
+            if let start = nalStart {
+                recordNAL(start, count)
+            }
 
-        return nals
+            return H264ScannedAccessUnit(
+                spsRange: spsRange,
+                ppsRange: ppsRange,
+                vclRanges: vclRanges,
+                avccByteCount: avccByteCount,
+                isKeyframe: isKeyframe
+            )
+        }
+    }
+
+    /// Writes VCL slices as 4-byte big-endian AVCC length-prefixed samples directly into `destination`.
+    /// Caller must ensure `destination` has at least `scanned.avccByteCount` bytes available.
+    @discardableResult
+    public static func writeAVCC(
+        from annexB: Data,
+        scanned: H264ScannedAccessUnit,
+        into destination: UnsafeMutableRawPointer
+    ) -> Int {
+        annexB.withUnsafeBytes { raw in
+            guard let srcBase = raw.baseAddress else { return 0 }
+            var written = 0
+            for range in scanned.vclRanges {
+                let nalLen = range.count
+                guard nalLen > 0 else { continue }
+                let lenBE = UInt32(nalLen).bigEndian
+                withUnsafeBytes(of: lenBE) { lenBytes in
+                    guard let lenPtr = lenBytes.baseAddress else { return }
+                    destination.advanced(by: written).copyMemory(from: lenPtr, byteCount: 4)
+                }
+                written += 4
+                destination.advanced(by: written).copyMemory(
+                    from: srcBase.advanced(by: range.lowerBound),
+                    byteCount: nalLen
+                )
+                written += nalLen
+            }
+            return written
+        }
     }
 
     public static func parseAccessUnit(_ annexB: Data) -> H264ParsedAccessUnit {

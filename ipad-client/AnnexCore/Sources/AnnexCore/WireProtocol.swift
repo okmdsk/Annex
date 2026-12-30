@@ -283,61 +283,119 @@ public struct AuthResultPayload: Sendable, Equatable {
     }
 }
 
-/// Incremental TCP stream deframer handling partial and coalesced reads safely.
+/// Incremental TCP stream deframer handling partial and coalesced reads with a sliding read cursor.
 public struct PacketFrameBuffer: Sendable {
+    private static let compactionThreshold = 64 * 1024
+
     private var buffer = Data()
+    private var readOffset: Int = 0
+
+    private var unreadCount: Int {
+        buffer.count - readOffset
+    }
 
     public init() {}
 
     public mutating func reset() {
         buffer.removeAll(keepingCapacity: true)
+        readOffset = 0
     }
 
     public mutating func append(_ chunk: Data) {
-        if !chunk.isEmpty {
-            buffer.append(chunk)
+        guard !chunk.isEmpty else { return }
+        if readOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            readOffset = 0
+        }
+        buffer.append(chunk)
+    }
+
+    private mutating func compactIfNeeded() {
+        if readOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            readOffset = 0
+        } else if readOffset >= Self.compactionThreshold && readOffset * 2 >= buffer.count {
+            let remaining = buffer.count - readOffset
+            let offset = readOffset
+            buffer.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                base.copyMemory(from: base.advanced(by: offset), byteCount: remaining)
+            }
+            buffer.count = remaining
+            readOffset = 0
         }
     }
 
     public mutating func nextPacket() throws -> AnnexPacket? {
-        guard buffer.count >= AnnexWireConstants.headerLength else {
+        guard unreadCount >= AnnexWireConstants.headerLength else {
             return nil
         }
 
-        let start = buffer.startIndex
-        let headerBytes = Array(buffer[start..<(start + AnnexWireConstants.headerLength)])
-
-        let magicSlice = Array(headerBytes[0..<4])
-        guard magicSlice == AnnexWireConstants.magic else {
-            throw AnnexWireError.invalidMagic(magicSlice)
+        let offset = readOffset
+        enum HeaderParseResult {
+            case invalidMagic([UInt8])
+            case unknownMessageType(UInt8)
+            case payloadTooLarge(Int)
+            case ok(msgType: AnnexMessageType, flags: UInt8, timestampUs: UInt64, payloadLen: Int)
         }
 
-        guard let msgType = AnnexMessageType(rawValue: headerBytes[4]) else {
-            throw AnnexWireError.unknownMessageType(headerBytes[4])
+        let header = buffer.withUnsafeBytes { raw -> HeaderParseResult in
+            let m0 = raw[offset]
+            let m1 = raw[offset + 1]
+            let m2 = raw[offset + 2]
+            let m3 = raw[offset + 3]
+            if m0 != AnnexWireConstants.magic[0]
+                || m1 != AnnexWireConstants.magic[1]
+                || m2 != AnnexWireConstants.magic[2]
+                || m3 != AnnexWireConstants.magic[3]
+            {
+                return .invalidMagic([m0, m1, m2, m3])
+            }
+
+            let rawType = raw[offset + 4]
+            guard let msgType = AnnexMessageType(rawValue: rawType) else {
+                return .unknownMessageType(rawType)
+            }
+
+            let flags = raw[offset + 5]
+            let timestampUs = readU64BE(raw, offset + 8)
+            let payloadLen = Int(readU32BE(raw, offset + 16))
+            if payloadLen > AnnexWireConstants.maxPayloadLength {
+                return .payloadTooLarge(payloadLen)
+            }
+
+            return .ok(msgType: msgType, flags: flags, timestampUs: timestampUs, payloadLen: payloadLen)
         }
 
-        let flags = headerBytes[5]
-        let timestampUs = readU64BE(headerBytes, 8)
-        let payloadLen = Int(readU32BE(headerBytes, 16))
-
-        guard payloadLen <= AnnexWireConstants.maxPayloadLength else {
-            throw AnnexWireError.payloadTooLarge(payloadLen)
+        let msgType: AnnexMessageType
+        let flags: UInt8
+        let timestampUs: UInt64
+        let payloadLen: Int
+        switch header {
+        case .invalidMagic(let bytes):
+            throw AnnexWireError.invalidMagic(bytes)
+        case .unknownMessageType(let rawType):
+            throw AnnexWireError.unknownMessageType(rawType)
+        case .payloadTooLarge(let len):
+            throw AnnexWireError.payloadTooLarge(len)
+        case .ok(let t, let f, let ts, let len):
+            msgType = t
+            flags = f
+            timestampUs = ts
+            payloadLen = len
         }
 
         let totalLen = AnnexWireConstants.headerLength + payloadLen
-        guard buffer.count >= totalLen else {
+        guard unreadCount >= totalLen else {
             return nil
         }
 
-        let payloadStart = start + AnnexWireConstants.headerLength
-        let payloadEnd = start + totalLen
+        let payloadStart = buffer.startIndex + offset + AnnexWireConstants.headerLength
+        let payloadEnd = buffer.startIndex + offset + totalLen
         let payload = payloadLen > 0 ? Data(buffer[payloadStart..<payloadEnd]) : Data()
 
-        buffer.removeSubrange(start..<payloadEnd)
-        // Re-compact periodically so startIndex doesn't grow indefinitely
-        if buffer.isEmpty {
-            buffer = Data()
-        }
+        readOffset += totalLen
+        compactIfNeeded()
 
         return AnnexPacket(msgType: msgType, flags: flags, timestampUs: timestampUs, payload: payload)
     }
@@ -375,10 +433,18 @@ private func readU32BE(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
 }
 
 @inline(__always)
-private func readU64BE(_ bytes: [UInt8], _ offset: Int) -> UInt64 {
+private func readU32BE(_ raw: UnsafeRawBufferPointer, _ offset: Int) -> UInt32 {
+    (UInt32(raw[offset]) << 24)
+        | (UInt32(raw[offset + 1]) << 16)
+        | (UInt32(raw[offset + 2]) << 8)
+        | UInt32(raw[offset + 3])
+}
+
+@inline(__always)
+private func readU64BE(_ raw: UnsafeRawBufferPointer, _ offset: Int) -> UInt64 {
     var v: UInt64 = 0
     for i in 0..<8 {
-        v = (v << 8) | UInt64(bytes[offset + i])
+        v = (v << 8) | UInt64(raw[offset + i])
     }
     return v
 }

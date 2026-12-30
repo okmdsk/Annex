@@ -11,7 +11,7 @@ mod platform {
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HBITMAP};
     use windows::Win32::System::Console::GetConsoleWindow;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::UI::Shell::{
         ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
         NIM_MODIFY, NOTIFYICONDATAW,
@@ -22,8 +22,8 @@ mod platform {
         PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow,
         TrackPopupMenu, TranslateMessage, HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_POPUP,
         MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SW_HIDE, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
-        TPM_LEFTALIGN, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER,
-        WNDCLASSW,
+        TPM_LEFTALIGN, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+        WM_USER, WNDCLASSW,
     };
 
     const WM_TRAYICON: u32 = WM_USER + 1;
@@ -318,7 +318,26 @@ mod platform {
         icon
     }
 
+    /// Enables Windows 11 native Dark/Light theme styling (rounded Fluent popup menus)
+    /// via uxtheme.dll ordinals 135 (`SetPreferredAppMode`) and 136 (`FlushMenuThemes`).
+    unsafe fn enable_windows_dark_mode_menus() {
+        if let Ok(uxtheme) = LoadLibraryW(w!("uxtheme.dll")) {
+            // Ordinal 135: SetPreferredAppMode(AllowDark = 1)
+            if let Some(proc) = GetProcAddress(uxtheme, windows::core::PCSTR(135usize as *const u8)) {
+                let set_preferred_app_mode: extern "system" fn(i32) -> i32 =
+                    std::mem::transmute(proc);
+                set_preferred_app_mode(1); // AllowDark: automatically follows Windows Light/Dark theme
+            }
+            // Ordinal 136: FlushMenuThemes()
+            if let Some(proc) = GetProcAddress(uxtheme, windows::core::PCSTR(136usize as *const u8)) {
+                let flush_menu_themes: extern "system" fn() = std::mem::transmute(proc);
+                flush_menu_themes();
+            }
+        }
+    }
+
     unsafe fn run_tray_loop(state: Arc<TrayState>) {
+        enable_windows_dark_mode_menus();
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
         let class_name = w!("AnnexDisplayHostTrayClass");
 
@@ -446,6 +465,7 @@ mod platform {
     }
 
     unsafe fn show_context_menu(hwnd: HWND) {
+        enable_windows_dark_mode_menus();
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
@@ -538,6 +558,7 @@ mod platform {
             hwnd,
             None,
         );
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
     }
 

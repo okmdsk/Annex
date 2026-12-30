@@ -107,6 +107,20 @@ fn pick_monitor(monitors: &[MonitorInfo], requested: Option<usize>) -> Result<Mo
         .ok_or_else(|| anyhow::anyhow!("monitor index {idx} not found"))
 }
 
+fn init_dpi_awareness() {
+    #[cfg(windows)]
+    unsafe {
+        // Enable Per-Monitor V2 DPI awareness so Win32 tray menus render with crisp native
+        // ClearType fonts on scaled displays and DXGI/GDI report true physical pixels.
+        #[link(name = "user32")]
+        extern "system" {
+            fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+        }
+        const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
 fn init_com() {
     #[cfg(windows)]
     unsafe {
@@ -147,6 +161,7 @@ fn init_logging(tray_mode: bool) -> std::path::PathBuf {
 }
 
 fn main() -> Result<()> {
+    init_dpi_awareness();
     init_com();
     let cli = Cli::parse();
 

@@ -55,16 +55,24 @@ struct DisplayCanvasView: View {
                     if let cfg = state.streamConfig {
                         Text("\(cfg.width)×\(cfg.height)")
                             .font(.caption.monospacedDigit())
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     Text(String(format: "%.0f fps", state.fps))
                         .font(.caption.monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize()
                     Text(String(format: "%.1f ms", state.rttMs))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(state.rttMs < 15 ? .green : (state.rttMs < 35 ? .yellow : .orange))
+                        .lineLimit(1)
+                        .fixedSize()
 
                     Text(appVersion.displayString)
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
 
                     Divider().frame(height: 16)
 
@@ -91,6 +99,8 @@ struct DisplayCanvasView: View {
                     } label: {
                         Text(state.language.shortLabel)
                             .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
                             .background(Color.white.opacity(0.14), in: Capsule())

@@ -55,15 +55,8 @@ struct ContentView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Annex")
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarTrailing) {
                     languageSwitcher
-                    Text(appVersion.displayString)
-                        .font(.caption.monospaced().weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.secondary.opacity(0.16), in: Capsule())
-                        .accessibilityLabel(s.appVersionAccessibility(appVersion.displayString))
                 }
             }
         }
@@ -78,6 +71,8 @@ struct ContentView: View {
                 } label: {
                     Text(lang.shortLabel)
                         .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(selected ? .primary : .secondary)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -86,15 +81,28 @@ struct ContentView: View {
                 .buttonStyle(.plain)
             }
         }
+        .fixedSize()
         .padding(2)
         .background(Color.secondary.opacity(0.16), in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityLabel(state.strings.languagePickerAccessibility)
     }
 
+    private var versionBadge: some View {
+        Text(appVersion.displayString)
+            .font(.caption.monospaced().weight(.semibold))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.secondary.opacity(0.16), in: Capsule())
+            .accessibilityLabel(state.strings.appVersionAccessibility(appVersion.displayString))
+    }
+
     private var headerCard: some View {
         let s = state.strings
-        return HStack(spacing: 16) {
+        return HStack(alignment: .center, spacing: 16) {
             Image(systemName: "rectangle.on.rectangle.angled")
                 .font(.system(size: 38))
                 .foregroundStyle(.blue)
@@ -108,6 +116,10 @@ struct ContentView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
+
+            Spacer(minLength: 12)
+
+            versionBadge
         }
     }
 

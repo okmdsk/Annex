@@ -7,22 +7,36 @@ An ultra-low-latency extended display system that extends your Windows 11 Pro de
 
 <img src="docs/images/hero.jpg" alt="Annex extending a Windows 11 Pro desktop onto an iPad Air 11-inch (M4) via USB-C" width="70%">
 
+> [!IMPORTANT]
+> **The iPad app is not available on the App Store.** You will need a Mac with **Xcode** to build and install it onto your iPad yourself (see Section 2 below).
+
 ## Architecture
 
-- **`windows-host/` (Rust)**: Captures the extended monitor via DXGI Desktop Duplication, composites the hardware cursor, converts to BT.709 NV12, and streams hardware-encoded H.264 via Windows Media Foundation (NVENC / QuickSync / AMF, with `CMSH264EncoderMFT` fallback).
-- **`ipad-client/AnnexCore/` (Swift Package)**: Shared binary protocol `AnnexWire v1`, H.264 Annex-B → AVCC parser, iPad Air 11-inch (M4) resolution profiles, touch coordinate mapping, and UDP discovery parsing.
-- **`ipad-client/AnnexDisplay/` (Native iPadOS App)**: SwiftUI + **VideoToolbox** hardware decoding + **Metal** zero-copy rendering. Forwards touch, Apple Pencil, two-finger gestures, and trackpad hover back to Windows.
-- **`scripts/`**: One-command Windows installer (`install.ps1`) and uninstaller (`uninstall.ps1`) with localization (`i18n/ja.json`), plus the standalone Virtual Display Driver setup script (`setup-vdd.ps1`).
+- **`windows-host/` (Rust)**: Captures the extended display via DXGI and streams hardware-encoded H.264 video.
+- **`ipad-client/AnnexCore/` (Swift Package)**: Shared protocol (`AnnexWire v1`), H.264 parsing, display profiles, and input coordinate mapping.
+- **`ipad-client/AnnexDisplay/` (iPadOS App)**: SwiftUI client with VideoToolbox decoding and Metal rendering; forwards touch, Apple Pencil, and trackpad input back to Windows.
+- **`scripts/`**: Windows installer (`install.ps1`), uninstaller (`uninstall.ps1`), and Virtual Display Driver setup (`setup-vdd.ps1`).
 - **`docs/protocol.md`**: `AnnexWire v1` binary protocol specification.
+- **`AGENTS.md` / `docs/ai-build-guide.md`**: Step-by-step build and setup runbook for AI coding agents assisting non-technical users on Windows and macOS (`CLAUDE.md` points to them as well).
 
-### Connection Modes (Both Supported)
-- **USB-C Wired (Default, Fastest, Recommended)**: Connects automatically via Apple Mobile Device Service (`127.0.0.1:27015`, usbmuxd v1). Opens no network ports, making it the most secure option with zero wireless interference and ultra-low latency.
-- **Wi-Fi (LAN) (Opt-in)**: Enabled only when you turn on **Allow Wi-Fi Connections (LAN / PIN Auth)** in the system tray menu or pass `--mode both` / `--mode wifi`. Connects over the same local network via auto-discovery (UDP `9877`) or manual IP entry (TCP `9876`). Requires **HMAC-SHA256 challenge-response PIN authentication** on connect.
+### Connection Modes
+- **USB-C Wired (Default, Recommended)**: Connects automatically over USB-C via Apple Mobile Device Service (`usbmuxd`). Opens no network ports, offering the lowest latency and highest security.
+- **Wi-Fi (LAN, Opt-in)**: Disabled by default; enable it from the system tray menu (or `--mode both` / `--mode wifi`). Connects over your local network via auto-discovery or manual IP, protected by mandatory **6-digit PIN authentication**.
 
 > **Security Notice**
-> - By default, `annex-host` listens on **USB-C only (`--mode usb`)** and opens no network ports on startup.
-> - When using Wi-Fi, **PIN authentication (HMAC-SHA256 challenge-response) is mandatory**. If neither `--pin` nor the `ANNEX_PIN` environment variable is set, a random 6-digit PIN is generated automatically and shown in the system tray menu (click to copy or regenerate) and in the logs.
-> - **Video and input traffic over Wi-Fi is not TLS-encrypted (plaintext TCP)**. On shared or untrusted Wi-Fi networks (such as workplaces, universities, or hotels), keep Wi-Fi mode OFF and use **USB-C wired mode (default)**.
+> - By default, `annex-host` uses **USB-C only** and opens no network ports.
+> - Wi-Fi mode always requires a **PIN** (auto-generated 6-digit PIN shown in the system tray unless customized).
+> - **Wi-Fi video and input streams are not encrypted (plain TCP)**. Keep Wi-Fi OFF on shared or untrusted networks (offices, cafes, hotels) and use **USB-C mode** instead.
+
+---
+
+### AI-Assisted Build & Setup (Recommended if you are not familiar with building apps)
+
+If building from source feels difficult, clone this repository on **both your Windows PC and your Mac**, open the folder in an AI coding agent (Claude Code, Cursor, Antigravity, Codex, etc.), and paste the prompt below. The agent will automatically read [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) and [`docs/ai-build-guide.md`](docs/ai-build-guide.md) and guide you one step at a time.
+
+```text
+Read docs/ai-build-guide.md and build and set up Annex for this computer (Windows or Mac) from start to finish. Avoid technical jargon and guide me one step at a time whenever my action is required.
+```
 
 ---
 
@@ -218,22 +232,36 @@ Tap the small pill button in the top-right corner to open the **HUD**, providing
 
 Windows 11 Pro の画面を **iPad Air 11-inch (M4)** へ拡張して 2 画面で使うための超低遅延ディスプレイ出力システムです。
 
+> [!IMPORTANT]
+> **iPad 側アプリは App Store で配布されているアプリではありません。** 利用するには、Mac 上の **Xcode** でご自身でビルドし、iPad へインストールする必要があります（手順は下記「2. Mac / iPad Air 11-inch (M4) 側セットアップ」を参照）。
+
 ## 全体構成
 
-- **`windows-host/`（Rust）**: DXGI Desktop Duplication で拡張モニターを取得し、ハードウェアカーソル合成・BT.709 NV12 変換・Windows Media Foundation ハードウェア H.264 エンコード（NVENC / QuickSync / AMF、フォールバックは `CMSH264EncoderMFT`）を行って送信します。
-- **`ipad-client/AnnexCore/`（Swift Package）**: 共通バイナリプロトコル `AnnexWire v1`、H.264 Annex-B → AVCC パーサ、iPad Air 11-inch (M4) 解像度プロファイル、タッチ座標マッピング、UDP ディスカバリー解析。
-- **`ipad-client/AnnexDisplay/`（ネイティブ iPadOS アプリ）**: SwiftUI + **VideoToolbox** ハードウェアデコード + **Metal** ゼロコピー描画。タッチ・Apple Pencil・2本指操作・トラックパッドホバーを Windows へ転送します。
-- **`scripts/`**: ワンコマンド Windows インストーラー（`install.ps1`）・アンインストーラー（`uninstall.ps1`）・日本語リソース（`i18n/ja.json`）、および単体の Virtual Display Driver 設定スクリプト（`setup-vdd.ps1`）。
+- **`windows-host/`（Rust）**: DXGI で仮想ディスプレイを取得し、ハードウェアエンコードした H.264 映像を配信します。
+- **`ipad-client/AnnexCore/`（Swift Package）**: 共通プロトコル（`AnnexWire v1`）、H.264 解析、解像度プロファイル、入力座標変換を担当します。
+- **`ipad-client/AnnexDisplay/`（iPadOS アプリ）**: SwiftUI + VideoToolbox デコード + Metal 描画のクライアント。タッチ・Apple Pencil・トラックパッド入力を Windows へ転送します。
+- **`scripts/`**: Windows インストーラー（`install.ps1`）、アンインストーラー（`uninstall.ps1`）、Virtual Display Driver 設定スクリプト（`setup-vdd.ps1`）。
 - **`docs/protocol.md`**: `AnnexWire v1` バイナリプロトコル仕様。
+- **`AGENTS.md` / `docs/ai-build-guide.md`**: 技術に詳しくない方向けの Windows / Mac 両対応 AI エージェント向けビルド＆セットアップ手順書（`CLAUDE.md` からも参照されます）。
 
-### 接続方式（両対応）
-- **USB-C 有線（既定・最速・推奨）**: Apple Mobile Device Service (`127.0.0.1:27015`, usbmuxd v1) 経由で自動接続。ネットワークポートを開かないため最も安全で、電波干渉ゼロ・超低遅延です。
-- **Wi-Fi (LAN)（オプトイン）**: システムトレイメニューの **「Wi-Fi 接続を許可 (LAN / PIN 認証)」** を ON にするか、`--mode both` / `--mode wifi` 指定時のみ有効。同じローカルネットワーク上で自動検出（UDP `9877`）または IP 手動入力で接続（TCP `9876`）。接続時に **HMAC-SHA256 チャレンジレスポンス PIN 認証**を必須とします。
+### 接続方式
+- **USB-C 有線（既定・推奨）**: Apple Mobile Device Service（`usbmuxd`）経由で自動接続。ネットワークポートを開かず、最も安全で低遅延です。
+- **Wi-Fi (LAN・オプトイン)**: 既定では無効。システムトレイメニュー（または `--mode both` / `--mode wifi`）から有効化でき、同一 LAN 上で自動検出または IP 手動入力により接続します（**6 桁 PIN 認証**必須）。
 
 > **セキュリティ上の注意**
-> - `annex-host` は既定で **USB-C のみ待機 (`--mode usb`)** します（起動時はネットワークポートを開きません）。
-> - Wi-Fi 接続を使うときは **PIN 認証（HMAC-SHA256 チャレンジレスポンス）が必須**です。`--pin` または環境変数 `ANNEX_PIN` を指定しない場合は 6 桁のランダム PIN が自動生成され、システムトレイメニュー（クリックでコピー・再生成可能）およびログに表示されます。
-> - **Wi-Fi 通信の映像・入力データは TLS 暗号化されていません（平文 TCP）**。職場・大学・ホテルなどの共有 Wi-Fi や信頼できないネットワークでは Wi-Fi モードを OFF のままにし、**USB-C 有線モード（既定）**を使用してください。
+> - 既定では **USB-C のみ待機** し、ネットワークポートを開きません。
+> - Wi-Fi 接続時は **PIN 認証が必須** です（未指定時は 6 桁のランダム PIN を自動生成し、システムトレイに表示）。
+> - **Wi-Fi 通信の映像・入力データは暗号化されていません（平文 TCP）**。職場・カフェ・ホテルなどの共有／信頼できないネットワークでは Wi-Fi を OFF のままにし、**USB-C 有線モード**を使用してください。
+
+---
+
+### AI エージェントにおまかせビルド（ビルドに詳しくない方向け）
+
+ソースからのビルドや環境構築が難しい場合は、**Windows パソコンと Mac の両方**でこのリポジトリをクローンし、AI コーディングエージェント（Claude Code / Cursor / Antigravity / Codex など）でフォルダを開いて、次の文章をそのまま貼り付けてください。エージェントが [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) と [`docs/ai-build-guide.md`](docs/ai-build-guide.md) を読み込み、必要な操作だけを 1 つずつ案内しながら進めてくれます。
+
+```text
+docs/ai-build-guide.md を読んで、このパソコン（Windows / Mac）向けに Annex のビルドとセットアップを最初から最後まで進めてください。私が操作する必要がある場面だけ、専門用語を使わずに 1 つずつ案内してください。
+```
 
 ---
 

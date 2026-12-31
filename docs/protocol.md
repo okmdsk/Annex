@@ -47,12 +47,16 @@ Annex は、Windows 11 Pro の拡張ディスプレイ映像を iPad Air 11-inch
 ### `0x01` `Hello`（Client → Host）
 クライアントが接続直後に希望する解像度・フレームレート・端末名を通知します。
 
+- ヘッダ `flags`（旧バージョンとの後方互換あり、未対応クライアントは `0`）:
+  - bit 0 (`0x01`): `HELLO_FLAG_SUPPORTS_HEVC` — クライアントがハードウェア HEVC (H.265) デコードに対応
+  - bit 1 (`0x02`): `HELLO_FLAG_SUPPORTS_CURSOR` — クライアントがリモートカーソル合成（`0x0B` / `0x0C`）に対応
+
 | フィールド | 型 | 説明 |
 |---|---|---|
 | `width` | `u16` | 希望幅（例: `2360`） |
 | `height` | `u16` | 希望高さ（例: `1640`） |
 | `fps` | `u8` | 希望リフレッシュレート（例: `60`） |
-| `codec` | `u8` | `0` = H.264 Annex-B |
+| `codec` | `u8` | `0` = H.264 Annex-B, `1` = HEVC (H.265) Annex-B |
 | `device_name_len` | `u16` | 端末名 UTF-8 バイト長 |
 | `device_name` | `[u8; len]` | UTF-8 端末名 |
 
@@ -64,18 +68,18 @@ Annex は、Windows 11 Pro の拡張ディスプレイ映像を iPad Air 11-inch
 | `width` | `u16` | 出力映像幅 |
 | `height` | `u16` | 出力映像高さ |
 | `fps` | `u8` | 出力 FPS |
-| `codec` | `u8` | `0` = H.264 Annex-B |
+| `codec` | `u8` | `0` = H.264 Annex-B, `1` = HEVC (H.265) Annex-B |
 | `bitrate_kbps` | `u32` | ターゲットビットレート（kbps） |
 | `monitor_index` | `u8` | キャプチャ対象モニター番号 |
 | `monitor_name_len` | `u16` | モニター名 UTF-8 バイト長 |
 | `monitor_name` | `[u8; len]` | UTF-8 モニター名 |
 
 ### `0x03` `VideoFrame`（Host → Client）
-H.264 Annex-B アクセスユニット（`00 00 00 01` スタートコード）。キーフレームでは SPS / PPS が先頭に付与されます。
+H.264 または HEVC (H.265) Annex-B アクセスユニット（`00 00 00 01` / `00 00 01` スタートコード）。キーフレームでは H.264 は SPS / PPS、HEVC は VPS / SPS / PPS が先頭に付与されます。
 
 - `flags`:
-  - bit 0 (`0x01`): キーフレーム（IDR）
-  - bit 1 (`0x02`): SPS / PPS を含む
+  - bit 0 (`0x01`): キーフレーム（H.264: IDR / HEVC: IRAP）
+  - bit 1 (`0x02`): パラメータセット（H.264: SPS/PPS / HEVC: VPS/SPS/PPS）を含む
 
 ### `0x04` `InputEvent`（Client → Host）
 固定 9 バイトのペイロードです。
@@ -125,3 +129,25 @@ Wi-Fi 接続時、ホストは `Hello` 受信後、ディスプレイ設定変�
 | `status` | `u8` | `0` = 成功, `1` = 認証失敗 |
 | `message_len` | `u16` | メッセージ UTF-8 バイト長 |
 | `message` | `[u8; len]` | UTF-8 メッセージ（例: `"OK"`, `"Invalid PIN"`） |
+
+### リモートカーソル合成（`0x0B` / `0x0C`）
+クライアントが `Hello` ヘッダ `flags` に `HELLO_FLAG_SUPPORTS_CURSOR` (`0x02`) を指定した場合、ホストは映像テクスチャへの CPU カーソル合成（および GPU→CPU `Map` 同期）をスキップし、カーソル形状と座標を別メッセージで送信します。iPad 側は単一パスの Metal フラグメントシェーダで映像上に重ね描画します。
+
+#### `0x0B` `CursorShape`（Host → Client）
+| オフセット | サイズ | フィールド | 型 | 説明 |
+|---:|---:|---|---|---|
+| `0..2` | 2 | `width` | `u16` | カーソル幅（`1..=256`） |
+| `2..4` | 2 | `height` | `u16` | カーソル高さ（`1..=256`） |
+| `4..6` | 2 | `hotspot_x` | `i16` | ホットスポット X 座標 |
+| `6..8` | 2 | `hotspot_y` | `i16` | ホットスポット Y 座標 |
+| `8` | 1 | `format` | `u8` | `0` = BGRA 通常アルファ, `1` = BGRA マスク (`a>0.75` 不透明, `a>0.25` XOR反転, それ以外透過) |
+| `9..` | `width*height*4` | `pixels` | `[u8]` | 非プリマルチプライド BGRA8 ピクセルデータ |
+
+#### `0x0C` `CursorPos`（Host → Client）
+固定 5 バイトのペイロードです。
+
+| オフセット | サイズ | フィールド | 型 | 説明 |
+|---:|---:|---|---|---|
+| `0` | 1 | `visible` | `u8` | `0` = 非表示, 非 `0` = 表示 |
+| `1..3` | 2 | `x` | `i16` | 映像座標系のカーソル X 位置 |
+| `3..5` | 2 | `y` | `i16` | 映像座標系のカーソル Y 位置 |

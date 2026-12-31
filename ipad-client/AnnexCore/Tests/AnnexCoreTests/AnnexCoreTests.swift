@@ -356,4 +356,137 @@ struct AnnexCoreTests {
         #expect(writtenP == parsedP.avccSampleData.count)
         #expect(outP == parsedP.avccSampleData)
     }
+
+    @Test("HEVC scanAccessUnit and writeHVCC parse IRAP and non-IRAP frames")
+    func hevcScanAndWriteHVCC() {
+        // Keyframe: AUD (35), VPS (32), SPS (33), PPS (34), SEI (39), IDR_W_RADL (19), IDR_N_LP (20)
+        // First NAL header byte = (nalType << 1)
+        var kf = Data()
+        kf.append(contentsOf: [0, 0, 0, 1, 35 << 1, 0x01, 0x50])                    // AUD (skipped)
+        kf.append(contentsOf: [0, 0, 0, 1, 32 << 1, 0x01, 0x0C, 0x01])              // VPS (4 bytes)
+        kf.append(contentsOf: [0, 0, 1, 33 << 1, 0x01, 0x42, 0x01, 0xAA])           // SPS (3-byte SC, 5 bytes)
+        kf.append(contentsOf: [0, 0, 0, 1, 34 << 1, 0x01, 0xC0, 0xF3])              // PPS (4 bytes)
+        kf.append(contentsOf: [0, 0, 1, 39 << 1, 0x01, 0x05, 0x99])                 // PREFIX SEI (skipped)
+        kf.append(contentsOf: [0, 0, 0, 1, 19 << 1, 0x01, 0xAF, 0x01, 0x02])        // IDR_W_RADL (5 bytes)
+        kf.append(contentsOf: [0, 0, 1, 20 << 1, 0x01, 0xBF, 0x03])                 // IDR_N_LP (4 bytes)
+
+        let scannedKF = HEVCAnnexBParser.scanAccessUnit(kf)
+        #expect(scannedKF.isKeyframe)
+        #expect(scannedKF.vclRanges.count == 2)
+        #expect(scannedKF.hvccByteCount == (4 + 5) + (4 + 4))
+        #expect(scannedKF.vpsRange.map { Data(kf[$0]) } == Data([32 << 1, 0x01, 0x0C, 0x01]))
+        #expect(scannedKF.spsRange.map { Data(kf[$0]) } == Data([33 << 1, 0x01, 0x42, 0x01, 0xAA]))
+        #expect(scannedKF.ppsRange.map { Data(kf[$0]) } == Data([34 << 1, 0x01, 0xC0, 0xF3]))
+
+        var outKF = Data(count: scannedKF.hvccByteCount)
+        let writtenKF = outKF.withUnsafeMutableBytes { raw -> Int in
+            HEVCAnnexBParser.writeHVCC(from: kf, scanned: scannedKF, into: raw.baseAddress!)
+        }
+        #expect(writtenKF == scannedKF.hvccByteCount)
+        #expect(outKF == Data([
+            0, 0, 0, 5, 19 << 1, 0x01, 0xAF, 0x01, 0x02,
+            0, 0, 0, 4, 20 << 1, 0x01, 0xBF, 0x03,
+        ]))
+
+        // Non-IRAP frame: TRAIL_R (1)
+        var pFrame = Data()
+        pFrame.append(contentsOf: [0, 0, 0, 1, 35 << 1, 0x01, 0x10])                // AUD (skipped)
+        pFrame.append(contentsOf: [0, 0, 0, 1, 1 << 1, 0x01, 0x22, 0x33, 0x44])     // TRAIL_R (5 bytes)
+
+        let scannedP = HEVCAnnexBParser.scanAccessUnit(pFrame)
+        #expect(!scannedP.isKeyframe)
+        #expect(scannedP.vpsRange == nil)
+        #expect(scannedP.spsRange == nil)
+        #expect(scannedP.ppsRange == nil)
+        #expect(scannedP.hvccByteCount == 4 + 5)
+
+        var outP = Data(count: scannedP.hvccByteCount)
+        let writtenP = outP.withUnsafeMutableBytes { raw -> Int in
+            HEVCAnnexBParser.writeHVCC(from: pFrame, scanned: scannedP, into: raw.baseAddress!)
+        }
+        #expect(writtenP == 9)
+        #expect(outP == Data([0, 0, 0, 5, 1 << 1, 0x01, 0x22, 0x33, 0x44]))
+    }
+
+    @Test("CursorShape and CursorPos wire layout and validation")
+    func cursorShapeAndPosWireLayout() throws {
+        let pixels = Data([
+            0, 0, 0, 255,
+            255, 255, 255, 255,
+            255, 255, 255, 128,
+            0, 0, 0, 0,
+        ])
+        let shape = CursorShapePayload(
+            width: 2,
+            height: 2,
+            hotspotX: 1,
+            hotspotY: -1,
+            format: AnnexWireConstants.cursorFormatBGRAMasked,
+            pixels: pixels
+        )
+        let shapeBytes = try shape.encode()
+        #expect(shapeBytes.count == 9 + 16)
+        #expect(Array(shapeBytes[0..<2]) == [0x00, 0x02])
+        #expect(Array(shapeBytes[2..<4]) == [0x00, 0x02])
+        #expect(Array(shapeBytes[4..<6]) == [0x00, 0x01])
+        #expect(Array(shapeBytes[6..<8]) == [0xFF, 0xFF])
+        #expect(shapeBytes[8] == AnnexWireConstants.cursorFormatBGRAMasked)
+        #expect(try CursorShapePayload.decode(from: shapeBytes) == shape)
+
+        // Validation rejections
+        #expect(throws: AnnexWireError.invalidCursorDimensions(width: 0, height: 1)) {
+            _ = try CursorShapePayload(width: 0, height: 1, hotspotX: 0, hotspotY: 0, format: 0, pixels: Data()).encode()
+        }
+        #expect(throws: AnnexWireError.invalidCursorFormat(9)) {
+            _ = try CursorShapePayload(width: 1, height: 1, hotspotX: 0, hotspotY: 0, format: 9, pixels: Data(count: 4)).encode()
+        }
+        #expect(throws: AnnexWireError.payloadLengthMismatch(expected: 16, actual: 8)) {
+            _ = try CursorShapePayload(width: 2, height: 2, hotspotX: 0, hotspotY: 0, format: 0, pixels: Data(count: 8)).encode()
+        }
+
+        let pos = CursorPosPayload(visible: true, x: 1234, y: -12)
+        let posBytes = pos.encode()
+        #expect(posBytes.count == 5)
+        #expect(posBytes[0] == 1)
+        #expect(Array(posBytes[1..<3]) == [0x04, 0xD2]) // 1234
+        #expect(Array(posBytes[3..<5]) == [0xFF, 0xF4]) // -12
+        #expect(try CursorPosPayload.decode(from: posBytes) == pos)
+
+        #expect(throws: AnnexWireError.payloadLengthMismatch(expected: 5, actual: 4)) {
+            _ = try CursorPosPayload.decode(from: Data([0, 1, 2, 3]))
+        }
+    }
+
+    @Test("Hello and StreamConfig support HEVC codec id")
+    func helloAndStreamConfigSupportHEVC() throws {
+        let hello = HelloPayload(
+            width: 2360,
+            height: 1640,
+            fps: 60,
+            codec: AnnexWireConstants.codecHEVCAnnexB,
+            deviceName: "iPad Air"
+        )
+        let helloPkt = AnnexPacket(
+            msgType: .hello,
+            flags: AnnexWireConstants.helloFlagSupportsHEVC | AnnexWireConstants.helloFlagSupportsCursor,
+            timestampUs: 10,
+            payload: try hello.encode()
+        )
+        var buf = PacketFrameBuffer()
+        buf.append(try helloPkt.encode())
+        let decodedPkt = try buf.nextPacket()
+        #expect(decodedPkt?.flags == 0x03)
+        #expect(try HelloPayload.decode(from: decodedPkt!.payload).codec == AnnexWireConstants.codecHEVCAnnexB)
+
+        let cfg = StreamConfigPayload(
+            width: 2360,
+            height: 1640,
+            fps: 60,
+            codec: AnnexWireConstants.codecHEVCAnnexB,
+            bitrateKbps: 25_000,
+            monitorIndex: 1,
+            monitorName: "\\\\.\\DISPLAY2"
+        )
+        #expect(try StreamConfigPayload.decode(from: cfg.encode()).codec == AnnexWireConstants.codecHEVCAnnexB)
+    }
 }

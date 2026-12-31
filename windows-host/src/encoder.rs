@@ -1,5 +1,29 @@
-//! Low-latency H.264 Annex-B encoder using Windows Media Foundation MFT.
-//! Prefers GPU hardware encoders (NVENC / QuickSync / AMF) with automatic fallback to `CLSID_CMSH264EncoderMFT`.
+//! Low-latency H.264 / HEVC (H.265) Annex-B encoder using Windows Media Foundation MFT.
+//! Prefers GPU hardware encoders (NVENC / QuickSync / AMF) with automatic fallback to software H.264.
+
+use crate::protocol::{CODEC_H264_ANNEXB, CODEC_HEVC_ANNEXB};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+}
+
+impl VideoCodec {
+    pub fn wire_id(self) -> u8 {
+        match self {
+            Self::H264 => CODEC_H264_ANNEXB,
+            Self::Hevc => CODEC_HEVC_ANNEXB,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::H264 => "H.264",
+            Self::Hevc => "HEVC",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct EncodedFrame {
@@ -47,24 +71,73 @@ pub fn scan_annexb_flags(data: &[u8]) -> (bool, bool) {
     (is_keyframe, has_sps && has_pps)
 }
 
+/// Scans an HEVC (H.265) Annex-B byte buffer for IRAP (16..=21), VPS (32), SPS (33), and PPS (34) NAL units.
+pub fn scan_hevc_annexb_flags(data: &[u8]) -> (bool, bool) {
+    let mut is_keyframe = false;
+    let mut has_vps = false;
+    let mut has_sps = false;
+    let mut has_pps = false;
+    let mut i = 0;
+    let len = data.len();
+
+    while i + 3 < len {
+        let sc_len = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            3
+        } else if i + 4 < len
+            && data[i] == 0
+            && data[i + 1] == 0
+            && data[i + 2] == 0
+            && data[i + 3] == 1
+        {
+            4
+        } else {
+            i += 1;
+            continue;
+        };
+
+        let nal_pos = i + sc_len;
+        if nal_pos < len {
+            let nal_type = (data[nal_pos] >> 1) & 0x3F;
+            match nal_type {
+                16..=21 => is_keyframe = true,
+                32 => has_vps = true,
+                33 => has_sps = true,
+                34 => has_pps = true,
+                _ => {}
+            }
+        }
+        i = nal_pos + 1;
+    }
+
+    (is_keyframe, has_vps && has_sps && has_pps)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn scan_video_flags(codec: VideoCodec, data: &[u8]) -> (bool, bool) {
+    match codec {
+        VideoCodec::H264 => scan_annexb_flags(data),
+        VideoCodec::Hevc => scan_hevc_annexb_flags(data),
+    }
+}
+
 #[cfg(windows)]
 mod platform {
-    use super::{scan_annexb_flags, EncodedFrame};
+    use super::{scan_video_flags, EncodedFrame, VideoCodec};
     use anyhow::{bail, Context, Result};
     use std::mem::ManuallyDrop;
     use tracing::{debug, info, warn};
     use windows::core::{Interface, IUnknown, VARIANT};
     use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
     use windows::Win32::Media::MediaFoundation::{
-        eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High, CLSID_MSH264EncoderMFT,
-        CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMeanBitRate,
+        eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High, eAVEncH265VProfile_Main_420_8,
+        CLSID_MSH264EncoderMFT, CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMeanBitRate,
         CODECAPI_AVEncCommonQualityVsSpeed, CODECAPI_AVEncCommonRateControlMode,
         CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
         CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMF2DBuffer,
         IMFActivate, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType, IMFSample,
         IMFTransform, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
         MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFShutdown, MFStartup, MFTEnumEx,
-        MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+        MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
         METransformHaveOutput, METransformNeedInput, MFT_CATEGORY_VIDEO_ENCODER,
         MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_FLUSH,
         MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_STREAMING,
@@ -83,7 +156,8 @@ mod platform {
         ((hi as u64) << 32) | (lo as u64)
     }
 
-    pub struct H264Encoder {
+    pub struct VideoEncoder {
+        codec: VideoCodec,
         mft: IMFTransform,
         codec_api: Option<ICodecAPI>,
         event_gen: Option<IMFMediaEventGenerator>,
@@ -100,12 +174,19 @@ mod platform {
         fps: u32,
     }
 
-    impl H264Encoder {
-        pub fn new(width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<Self> {
-            Self::new_with_d3d11(width, height, fps, bitrate_kbps, None)
+    impl VideoEncoder {
+        pub fn new(
+            codec: VideoCodec,
+            width: u32,
+            height: u32,
+            fps: u32,
+            bitrate_kbps: u32,
+        ) -> Result<Self> {
+            Self::new_with_d3d11(codec, width, height, fps, bitrate_kbps, None)
         }
 
         pub fn new_with_d3d11(
+            codec: VideoCodec,
             width: u32,
             height: u32,
             fps: u32,
@@ -115,8 +196,8 @@ mod platform {
             unsafe {
                 MFStartup(MF_VERSION, MFSTARTUP_FULL).context("MFStartup failed")?;
 
-                let (mft, label) = Self::create_encoder_mft()?;
-                info!("selected H.264 encoder: {label}");
+                let (mft, label) = Self::create_encoder_mft(codec)?;
+                info!("selected {} encoder: {label}", codec.label());
 
                 // Check whether MFT is asynchronous (common on NVENC / QuickSync / AMF)
                 // and enable MF_LOW_LATENCY to eliminate internal multi-frame lookahead buffering.
@@ -157,7 +238,10 @@ mod platform {
                                 {
                                     gpu_input_enabled = true;
                                     dxgi_manager = Some(mgr);
-                                    info!("H.264 encoder GPU zero-copy enabled (IMFDXGIDeviceManager)");
+                                    info!(
+                                        "{} encoder GPU zero-copy enabled (IMFDXGIDeviceManager)",
+                                        codec.label()
+                                    );
                                 } else {
                                     warn!("MFT_MESSAGE_SET_D3D_MANAGER failed; using CPU NV12 path");
                                 }
@@ -177,19 +261,27 @@ mod platform {
                 }
 
                 let bitrate_bps = bitrate_kbps.saturating_mul(1000);
+                let out_subtype = match codec {
+                    VideoCodec::H264 => MFVideoFormat_H264,
+                    VideoCodec::Hevc => MFVideoFormat_HEVC,
+                };
+                let profile = match codec {
+                    VideoCodec::H264 => eAVEncH264VProfile_High.0 as u32,
+                    VideoCodec::Hevc => eAVEncH265VProfile_Main_420_8.0 as u32,
+                };
 
-                // Configure Output Type FIRST (required by H.264 MFTs)
+                // Configure Output Type FIRST (required by H.264 / HEVC MFTs)
                 let out_type: IMFMediaType = MFCreateMediaType()?;
                 out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+                out_type.SetGUID(&MF_MT_SUBTYPE, &out_subtype)?;
                 out_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_bps)?;
                 out_type.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64(width, height))?;
                 out_type.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(fps, 1))?;
                 out_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u64(1, 1))?;
                 out_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-                let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32);
+                let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, profile);
                 mft.SetOutputType(output_stream_id, &out_type, 0)
-                    .context("SetOutputType(H.264) failed")?;
+                    .with_context(|| format!("SetOutputType({}) failed", codec.label()))?;
 
                 // Configure Input Type (NV12)
                 let in_type: IMFMediaType = MFCreateMediaType()?;
@@ -242,11 +334,17 @@ mod platform {
                 mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
 
                 info!(
-                    "H.264 encoder ready: {}x{} @ {}fps, {} kbps, async={}",
-                    width, height, fps, bitrate_kbps, is_async
+                    "{} encoder ready: {}x{} @ {}fps, {} kbps, async={}",
+                    codec.label(),
+                    width,
+                    height,
+                    fps,
+                    bitrate_kbps,
+                    is_async
                 );
 
                 Ok(Self {
+                    codec,
                     mft,
                     codec_api,
                     event_gen,
@@ -265,18 +363,26 @@ mod platform {
             }
         }
 
+        pub fn codec(&self) -> VideoCodec {
+            self.codec
+        }
+
         pub fn is_gpu_input(&self) -> bool {
             self.gpu_input_enabled
         }
 
-        unsafe fn create_encoder_mft() -> Result<(IMFTransform, &'static str)> {
+        unsafe fn create_encoder_mft(codec: VideoCodec) -> Result<(IMFTransform, &'static str)> {
+            let output_subtype = match codec {
+                VideoCodec::H264 => MFVideoFormat_H264,
+                VideoCodec::Hevc => MFVideoFormat_HEVC,
+            };
             let input_info = MFT_REGISTER_TYPE_INFO {
                 guidMajorType: MFMediaType_Video,
                 guidSubtype: MFVideoFormat_NV12,
             };
             let output_info = MFT_REGISTER_TYPE_INFO {
                 guidMajorType: MFMediaType_Video,
-                guidSubtype: MFVideoFormat_H264,
+                guidSubtype: output_subtype,
             };
 
             let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
@@ -310,10 +416,18 @@ mod platform {
                 CoTaskMemFree(Some(activates as *const _));
 
                 if let Some(mft) = chosen {
-                    return Ok((mft, "Hardware H.264 MFT"));
+                    let label = match codec {
+                        VideoCodec::H264 => "Hardware H.264 MFT",
+                        VideoCodec::Hevc => "Hardware HEVC MFT",
+                    };
+                    return Ok((mft, label));
                 }
             } else if !activates.is_null() {
                 CoTaskMemFree(Some(activates as *const _));
+            }
+
+            if codec == VideoCodec::Hevc {
+                bail!("no hardware HEVC MFT available");
             }
 
             warn!("no hardware H.264 MFT available, falling back to software MSH264EncoderMFT");
@@ -383,7 +497,7 @@ mod platform {
                             if data.is_empty() {
                                 return Ok(None);
                             }
-                            let (is_keyframe, has_sps_pps) = scan_annexb_flags(&data);
+                            let (is_keyframe, has_sps_pps) = scan_video_flags(self.codec, &data);
                             return Ok(Some(EncodedFrame {
                                 data,
                                 is_keyframe,
@@ -553,7 +667,7 @@ mod platform {
         }
     }
 
-    impl Drop for H264Encoder {
+    impl Drop for VideoEncoder {
         fn drop(&mut self) {
             unsafe {
                 let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -568,14 +682,27 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::EncodedFrame;
+    use super::{EncodedFrame, VideoCodec};
     use anyhow::{bail, Result};
 
-    pub struct H264Encoder;
+    pub struct VideoEncoder {
+        codec: VideoCodec,
+    }
 
-    impl H264Encoder {
-        pub fn new(_width: u32, _height: u32, _fps: u32, _bitrate_kbps: u32) -> Result<Self> {
-            bail!("Media Foundation H.264 encoder is only supported on Windows")
+    impl VideoEncoder {
+        pub fn new(
+            codec: VideoCodec,
+            _width: u32,
+            _height: u32,
+            _fps: u32,
+            _bitrate_kbps: u32,
+        ) -> Result<Self> {
+            let _ = codec;
+            bail!("Media Foundation video encoder is only supported on Windows")
+        }
+
+        pub fn codec(&self) -> VideoCodec {
+            self.codec
         }
 
         pub fn encode_nv12(
@@ -584,12 +711,12 @@ mod platform {
             _timestamp_100ns: i64,
             _force_keyframe: bool,
         ) -> Result<Option<EncodedFrame>> {
-            bail!("Media Foundation H.264 encoder is only supported on Windows")
+            bail!("Media Foundation video encoder is only supported on Windows")
         }
     }
 }
 
-pub use platform::H264Encoder;
+pub use platform::VideoEncoder;
 
 #[cfg(test)]
 mod tests {
@@ -605,5 +732,20 @@ mod tests {
 
         let p_frame = [0, 0, 1, 0x41, 0x9A, 0x22];
         assert_eq!(scan_annexb_flags(&p_frame), (false, false));
+    }
+
+    #[test]
+    fn scans_hevc_vps_sps_pps_and_irap_flags() {
+        let mut kf = Vec::new();
+        kf.extend_from_slice(&[0, 0, 0, 1, 32 << 1, 0x01, 0x0C, 0x01]); // VPS
+        kf.extend_from_slice(&[0, 0, 1, 33 << 1, 0x01, 0x42, 0x01]); // SPS
+        kf.extend_from_slice(&[0, 0, 0, 1, 34 << 1, 0x01, 0xC0]); // PPS
+        kf.extend_from_slice(&[0, 0, 0, 1, 19 << 1, 0x01, 0xAF, 0x01]); // IDR_W_RADL
+        assert_eq!(scan_hevc_annexb_flags(&kf), (true, true));
+        assert_eq!(scan_video_flags(VideoCodec::Hevc, &kf), (true, true));
+
+        let p_frame = [0, 0, 0, 1, 1 << 1, 0x01, 0x22, 0x33]; // TRAIL_R
+        assert_eq!(scan_hevc_annexb_flags(&p_frame), (false, false));
+        assert_eq!(scan_video_flags(VideoCodec::Hevc, &p_frame), (false, false));
     }
 }

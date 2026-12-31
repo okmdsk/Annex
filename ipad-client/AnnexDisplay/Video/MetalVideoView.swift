@@ -9,8 +9,16 @@ struct QuadUniforms {
     var scale: SIMD2<Float>
 }
 
+struct CursorUniforms {
+    var videoSize: SIMD2<Float>
+    var cursorOrigin: SIMD2<Float>
+    var cursorSize: SIMD2<Float>
+    var visible: UInt32
+    var format: UInt32
+}
+
 /// Zero-copy CVPixelBuffer (NV12) -> CAMetalLayer renderer running off the main thread
-/// with double-buffered drawables and frame coalescing for minimum latency.
+/// with double-buffered drawables, frame coalescing, and single-pass remote cursor compositing.
 final class MetalVideoRenderer {
     private static let textureCacheFlushInterval: UInt64 = 60
 
@@ -19,6 +27,7 @@ final class MetalVideoRenderer {
     private let renderQueue = DispatchQueue(label: "com.annex.display.render", qos: .userInteractive)
     private var pipelineState: MTLRenderPipelineState?
     private var textureCache: CVMetalTextureCache?
+    private var fallbackCursorTexture: MTLTexture?
 
     private let lock = NSLock()
     private var latestPixelBuffer: CVPixelBuffer?
@@ -26,6 +35,13 @@ final class MetalVideoRenderer {
     private var drawableSize: CGSize = .zero
     private var renderScheduled = false
     private weak var metalLayer: CAMetalLayer?
+
+    private var cursorTexture: MTLTexture?
+    private var cursorVisible: Bool = false
+    private var cursorPos: SIMD2<Float> = .zero
+    private var cursorHotspot: SIMD2<Float> = .zero
+    private var cursorSize: SIMD2<Float> = .zero
+    private var cursorFormat: UInt32 = 0
 
     // Accessed only on `renderQueue`.
     private var renderedFrameCount: UInt64 = 0
@@ -38,7 +54,27 @@ final class MetalVideoRenderer {
         if let dev {
             CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &textureCache)
             buildPipeline(device: dev)
+            fallbackCursorTexture = makeFallbackCursorTexture(device: dev)
         }
+    }
+
+    private func makeFallbackCursorTexture(device: MTLDevice) -> MTLTexture? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: 1,
+            height: 1,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        var zero: [UInt8] = [0, 0, 0, 0]
+        tex.replace(
+            region: MTLRegionMake2D(0, 0, 1, 1),
+            mipmapLevel: 0,
+            withBytes: &zero,
+            bytesPerRow: 4
+        )
+        return tex
     }
 
     func attach(layer: CAMetalLayer) {
@@ -104,10 +140,92 @@ final class MetalVideoRenderer {
         }
     }
 
+    func updateCursorShape(_ shape: CursorShapePayload) {
+        guard let device else { return }
+        let w = Int(shape.width)
+        let h = Int(shape.height)
+        guard w > 0, h > 0,
+              w <= Int(AnnexWireConstants.maxCursorDim),
+              h <= Int(AnnexWireConstants.maxCursorDim),
+              shape.pixels.count == w * h * 4
+        else { return }
+
+        var tex: MTLTexture?
+        lock.lock()
+        if let existing = cursorTexture, existing.width == w, existing.height == h {
+            tex = existing
+        }
+        lock.unlock()
+
+        if tex == nil {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: w,
+                height: h,
+                mipmapped: false
+            )
+            desc.usage = [.shaderRead]
+            tex = device.makeTexture(descriptor: desc)
+        }
+
+        guard let uploadTex = tex else { return }
+        shape.pixels.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            uploadTex.replace(
+                region: MTLRegionMake2D(0, 0, w, h),
+                mipmapLevel: 0,
+                withBytes: base,
+                bytesPerRow: w * 4
+            )
+        }
+
+        var shouldRender = false
+        lock.lock()
+        cursorTexture = uploadTex
+        cursorSize = SIMD2<Float>(Float(w), Float(h))
+        cursorHotspot = SIMD2<Float>(Float(shape.hotspotX), Float(shape.hotspotY))
+        cursorFormat = UInt32(shape.format)
+        if latestPixelBuffer != nil && cursorVisible && !renderScheduled {
+            renderScheduled = true
+            shouldRender = true
+        }
+        lock.unlock()
+
+        if shouldRender {
+            renderQueue.async { [weak self] in
+                self?.renderLatestFrame()
+            }
+        }
+    }
+
+    func updateCursorPosition(_ pos: CursorPosPayload) {
+        var shouldRender = false
+        lock.lock()
+        cursorVisible = pos.visible
+        cursorPos = SIMD2<Float>(Float(pos.x), Float(pos.y))
+        if latestPixelBuffer != nil && !renderScheduled {
+            renderScheduled = true
+            shouldRender = true
+        }
+        lock.unlock()
+
+        if shouldRender {
+            renderQueue.async { [weak self] in
+                self?.renderLatestFrame()
+            }
+        }
+    }
+
     func clear() {
         lock.lock()
         latestPixelBuffer = nil
         renderScheduled = false
+        cursorVisible = false
+        cursorTexture = nil
+        cursorSize = .zero
+        cursorHotspot = .zero
+        cursorPos = .zero
+        cursorFormat = 0
         lock.unlock()
 
         renderQueue.async { [weak self] in
@@ -137,6 +255,11 @@ final class MetalVideoRenderer {
             let vSize = videoSize
             let dSize = drawableSize
             let layer = metalLayer
+            let cTex = cursorTexture
+            let cVisible = cursorVisible && cTex != nil
+            let cOrigin = cursorPos - cursorHotspot
+            let cSize = cursorSize
+            let cFormat = cursorFormat
             renderScheduled = false
             lock.unlock()
 
@@ -145,6 +268,7 @@ final class MetalVideoRenderer {
                   let pipelineState,
                   let commandQueue,
                   let textureCache,
+                  let boundCursorTex = cTex ?? fallbackCursorTexture,
                   dSize.width > 0,
                   dSize.height > 0,
                   let drawable = layer.nextDrawable()
@@ -191,6 +315,13 @@ final class MetalVideoRenderer {
             let scaleX = Float(fit.width / dSize.width)
             let scaleY = Float(fit.height / dSize.height)
             var uniforms = QuadUniforms(scale: SIMD2<Float>(scaleX, scaleY))
+            var cursorUniforms = CursorUniforms(
+                videoSize: SIMD2<Float>(Float(width), Float(height)),
+                cursorOrigin: cOrigin,
+                cursorSize: cSize,
+                visible: cVisible ? 1 : 0,
+                format: cFormat
+            )
 
             let descriptor = MTLRenderPassDescriptor()
             descriptor.colorAttachments[0].texture = drawable.texture
@@ -208,8 +339,10 @@ final class MetalVideoRenderer {
 
             encoder.setRenderPipelineState(pipelineState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<QuadUniforms>.size, index: 0)
+            encoder.setFragmentBytes(&cursorUniforms, length: MemoryLayout<CursorUniforms>.size, index: 0)
             encoder.setFragmentTexture(yTexture, index: 0)
             encoder.setFragmentTexture(uvTexture, index: 1)
+            encoder.setFragmentTexture(boundCursorTex, index: 2)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             encoder.endEncoding()
 

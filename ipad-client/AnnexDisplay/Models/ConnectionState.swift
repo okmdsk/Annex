@@ -153,7 +153,11 @@ final class ConnectionState: ObservableObject {
     }
 
     func requestKeyframe() {
-        streamClient.requestKeyframe()
+        streamClient.requestKeyframe(force: true)
+    }
+
+    func handleBecameActive() {
+        streamClient.ensureUSBListenerRunning()
     }
 
     func sendInput(_ event: InputEventPayload) {

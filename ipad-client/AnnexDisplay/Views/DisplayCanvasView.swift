@@ -57,6 +57,11 @@ struct DisplayCanvasView: View {
                             .font(.caption.monospacedDigit())
                             .lineLimit(1)
                             .fixedSize()
+                        Text(cfg.codec == AnnexWireConstants.codecHEVCAnnexB ? "HEVC" : "H.264")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     HUDTelemetryView(telemetry: state.telemetry)
 

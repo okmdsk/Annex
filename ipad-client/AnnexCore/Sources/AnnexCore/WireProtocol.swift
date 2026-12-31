@@ -7,11 +7,19 @@ public enum AnnexWireConstants {
     public static let headerLength: Int = 20
     public static let maxPayloadLength: Int = 16 * 1024 * 1024 // 16 MiB
     public static let codecH264AnnexB: UInt8 = 0
+    public static let codecHEVCAnnexB: UInt8 = 1
     public static let defaultTCPPort: UInt16 = 9876
     public static let defaultDiscoveryPort: UInt16 = 9877
 
+    public static let helloFlagSupportsHEVC: UInt8 = 0x01
+    public static let helloFlagSupportsCursor: UInt8 = 0x02
+
     public static let videoFlagKeyframe: UInt8 = 0x01
     public static let videoFlagHasSpsPps: UInt8 = 0x02
+
+    public static let cursorFormatBGRAAlpha: UInt8 = 0
+    public static let cursorFormatBGRAMasked: UInt8 = 1
+    public static let maxCursorDim: UInt16 = 256
 
     public static let authNonceLength: Int = 32
     public static let authStatusOK: UInt8 = 0
@@ -29,6 +37,8 @@ public enum AnnexMessageType: UInt8, Sendable, Equatable {
     case authChallenge = 0x08
     case authResponse = 0x09
     case authResult = 0x0A
+    case cursorShape = 0x0B
+    case cursorPos = 0x0C
 }
 
 public enum AnnexWireError: Error, Sendable, Equatable {
@@ -39,6 +49,8 @@ public enum AnnexWireError: Error, Sendable, Equatable {
     case payloadLengthMismatch(expected: Int, actual: Int)
     case invalidUTF8
     case unknownInputKind(UInt8)
+    case invalidCursorDimensions(width: UInt16, height: UInt16)
+    case invalidCursorFormat(UInt8)
 }
 
 public struct AnnexPacket: Sendable, Equatable {
@@ -280,6 +292,117 @@ public struct AuthResultPayload: Sendable, Equatable {
             throw AnnexWireError.invalidUTF8
         }
         return AuthResultPayload(status: status, message: message)
+    }
+}
+
+public struct CursorShapePayload: Sendable, Equatable {
+    public static let headerLength = 9
+
+    public var width: UInt16
+    public var height: UInt16
+    public var hotspotX: Int16
+    public var hotspotY: Int16
+    public var format: UInt8
+    public var pixels: Data
+
+    public init(
+        width: UInt16,
+        height: UInt16,
+        hotspotX: Int16,
+        hotspotY: Int16,
+        format: UInt8,
+        pixels: Data
+    ) {
+        self.width = width
+        self.height = height
+        self.hotspotX = hotspotX
+        self.hotspotY = hotspotY
+        self.format = format
+        self.pixels = pixels
+    }
+
+    private static func validate(width: UInt16, height: UInt16, format: UInt8) throws -> Int {
+        guard width > 0, height > 0, width <= AnnexWireConstants.maxCursorDim, height <= AnnexWireConstants.maxCursorDim else {
+            throw AnnexWireError.invalidCursorDimensions(width: width, height: height)
+        }
+        guard format <= AnnexWireConstants.cursorFormatBGRAMasked else {
+            throw AnnexWireError.invalidCursorFormat(format)
+        }
+        return Int(width) * Int(height) * 4
+    }
+
+    public func encode() throws -> Data {
+        let expected = try Self.validate(width: width, height: height, format: format)
+        guard pixels.count == expected else {
+            throw AnnexWireError.payloadLengthMismatch(expected: expected, actual: pixels.count)
+        }
+        var out = Data(capacity: Self.headerLength + expected)
+        appendBE(&out, width)
+        appendBE(&out, height)
+        appendBE(&out, UInt16(bitPattern: hotspotX))
+        appendBE(&out, UInt16(bitPattern: hotspotY))
+        out.append(format)
+        out.append(pixels)
+        return out
+    }
+
+    public static func decode(from data: Data) throws -> CursorShapePayload {
+        guard data.count >= headerLength else {
+            throw AnnexWireError.payloadTooShort(expected: headerLength, actual: data.count)
+        }
+        let base = data.startIndex
+        let bytes = Array(data[base..<(base + headerLength)])
+        let width = readU16BE(bytes, 0)
+        let height = readU16BE(bytes, 2)
+        let hotspotX = Int16(bitPattern: readU16BE(bytes, 4))
+        let hotspotY = Int16(bitPattern: readU16BE(bytes, 6))
+        let format = bytes[8]
+        let expected = try validate(width: width, height: height, format: format)
+        guard data.count == headerLength + expected else {
+            throw AnnexWireError.payloadLengthMismatch(expected: headerLength + expected, actual: data.count)
+        }
+        let pixels = Data(data[(base + headerLength)..<(base + headerLength + expected)])
+        return CursorShapePayload(
+            width: width,
+            height: height,
+            hotspotX: hotspotX,
+            hotspotY: hotspotY,
+            format: format,
+            pixels: pixels
+        )
+    }
+}
+
+public struct CursorPosPayload: Sendable, Equatable {
+    public static let encodedLength = 5
+
+    public var visible: Bool
+    public var x: Int16
+    public var y: Int16
+
+    public init(visible: Bool, x: Int16, y: Int16) {
+        self.visible = visible
+        self.x = x
+        self.y = y
+    }
+
+    public func encode() -> Data {
+        var out = Data(capacity: Self.encodedLength)
+        out.append(visible ? 1 : 0)
+        appendBE(&out, UInt16(bitPattern: x))
+        appendBE(&out, UInt16(bitPattern: y))
+        return out
+    }
+
+    public static func decode(from data: Data) throws -> CursorPosPayload {
+        guard data.count == encodedLength else {
+            throw AnnexWireError.payloadLengthMismatch(expected: encodedLength, actual: data.count)
+        }
+        let bytes = Array(data)
+        let visible = bytes[0] != 0
+        let x = Int16(bitPattern: readU16BE(bytes, 1))
+        let y = Int16(bitPattern: readU16BE(bytes, 3))
+        return CursorPosPayload(visible: visible, x: x, y: y)
     }
 }
 

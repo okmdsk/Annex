@@ -5,7 +5,7 @@
 
 An ultra-low-latency extended display system that extends your Windows 11 Pro desktop onto an **iPad Air 11-inch (M4)** for a dual-monitor setup.
 
-![Annex extending a Windows 11 Pro desktop onto an iPad Air 11-inch (M4) via USB-C](docs/images/hero.jpg)
+<img src="docs/images/hero.jpg" alt="Annex extending a Windows 11 Pro desktop onto an iPad Air 11-inch (M4) via USB-C" width="70%">
 
 ## Architecture
 

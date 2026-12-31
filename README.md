@@ -3,7 +3,9 @@
 <a id="english"></a>
 # Annex — Windows 11 Pro → iPad Air 11-inch (M4) Ultra-Low-Latency Extended Display
 
-An ultra-low-latency extended display system that extends your Windows 11 Pro desktop onto an **iPad Air 11-inch (M4)** (`2360×1640 @ 60Hz`, 264 ppi) for a dual-monitor setup.
+An ultra-low-latency extended display system that extends your Windows 11 Pro desktop onto an **iPad Air 11-inch (M4)** for a dual-monitor setup.
+
+![Annex extending a Windows 11 Pro desktop onto an iPad Air 11-inch (M4) via USB-C](docs/images/hero.jpg)
 
 ## Architecture
 
@@ -214,7 +216,7 @@ Tap the small pill button in the top-right corner to open the **HUD**, providing
 <a id="japanese"></a>
 # Annex — Windows 11 Pro → iPad Air 11-inch (M4) 超低遅延拡張ディスプレイ
 
-Windows 11 Pro の画面を **iPad Air 11-inch (M4)**（`2360×1640 @ 60Hz`, 264 ppi）へ拡張して 2 画面で使うための超低遅延ディスプレイ出力システムです。
+Windows 11 Pro の画面を **iPad Air 11-inch (M4)** へ拡張して 2 画面で使うための超低遅延ディスプレイ出力システムです。
 
 ## 全体構成
 

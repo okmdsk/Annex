@@ -6,12 +6,16 @@ import UIKit
 private struct PendingVideoFrame {
     let data: Data
     let timestampUs: UInt64
+    let codec: UInt8
 }
 
 /// Dual-transport AnnexWire v1 client with separated receive, decode, and input-send queues:
 /// - Listens on local TCP port 9876 for incoming USB-C (`usbmuxd`) connections from Windows.
 /// - Connects outbound over Wi-Fi (LAN) to the selected Windows host.
 final class StreamClient {
+    private static let livenessTimeoutNs: UInt64 = 5_000_000_000 // 5 seconds
+    private static let keyframeDebounceNs: UInt64 = 250_000_000 // 250 ms
+
     private let networkQueue = DispatchQueue(label: "com.annex.display.network", qos: .userInteractive)
     private let decodeQueue = DispatchQueue(label: "com.annex.display.decode", qos: .userInteractive)
     private let sendQueue = DispatchQueue(label: "com.annex.display.send", qos: .userInteractive)
@@ -22,6 +26,9 @@ final class StreamClient {
     private weak var renderer: MetalVideoRenderer?
 
     private var listener: NWListener?
+    private var usbListenerPort: UInt16 = AnnexWireConstants.defaultTCPPort
+    private var listenerRestartScheduled = false
+
     private var activeConnection: NWConnection?
     private let connectionLock = NSLock()
     private var outboundConnection: NWConnection?
@@ -34,12 +41,15 @@ final class StreamClient {
 
     private let statsLock = NSLock()
     private var lastFrameCount: UInt64 = 0
+    private var lastInboundActivityNs: UInt64 = DispatchTime.now().uptimeNanoseconds
 
     private var activeTransport: TransportKind?
+    private var activeCodec: UInt8 = AnnexWireConstants.codecH264AnnexB
     private var activePin: String = ""
     private var activeHostLabel: String = ""
     private var frameBuffer = PacketFrameBuffer()
     private var pingTimer: DispatchSourceTimer?
+    private var lastKeyframeRequestNs: UInt64 = 0
 
     private let sessionStartNs = DispatchTime.now().uptimeNanoseconds
     private var bytesInWindow: UInt64 = 0
@@ -87,38 +97,72 @@ final class StreamClient {
 
     func startUSBListener(port: UInt16 = AnnexWireConstants.defaultTCPPort) {
         networkQueue.async { [weak self] in
-            guard let self, self.listener == nil else { return }
-            do {
-                guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
-                let params = self.makeUSBListenerParameters(port: nwPort)
-                let listener = try NWListener(using: params)
-                listener.stateUpdateHandler = { [weak self] newState in
-                    switch newState {
-                    case .ready:
-                        Task { @MainActor in
-                            self?.state?.isUSBListenerReady = true
-                        }
-                    case .failed, .cancelled:
-                        self?.listener = nil
-                        Task { @MainActor in
-                            self?.state?.isUSBListenerReady = false
-                        }
-                    default:
-                        Task { @MainActor in
-                            self?.state?.isUSBListenerReady = false
-                        }
+            guard let self else { return }
+            self.usbListenerPort = port
+            guard self.listener == nil else { return }
+            self.startUSBListenerOnNetworkQueue(port: port)
+        }
+    }
+
+    func ensureUSBListenerRunning() {
+        networkQueue.async { [weak self] in
+            guard let self else { return }
+            if self.listener == nil {
+                self.startUSBListenerOnNetworkQueue(port: self.usbListenerPort)
+            }
+            if self.activeConnection != nil {
+                self.requestKeyframe(force: true)
+            }
+        }
+    }
+
+    private func startUSBListenerOnNetworkQueue(port: UInt16) {
+        guard listener == nil else { return }
+        do {
+            guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+            let params = makeUSBListenerParameters(port: nwPort)
+            let listener = try NWListener(using: params)
+            listener.stateUpdateHandler = { [weak self] newState in
+                guard let self else { return }
+                switch newState {
+                case .ready:
+                    self.listenerRestartScheduled = false
+                    Task { @MainActor in
+                        self.state?.isUSBListenerReady = true
+                    }
+                case .failed, .cancelled:
+                    self.listener = nil
+                    Task { @MainActor in
+                        self.state?.isUSBListenerReady = false
+                    }
+                    self.scheduleUSBListenerRestart()
+                default:
+                    Task { @MainActor in
+                        self.state?.isUSBListenerReady = false
                     }
                 }
-                listener.newConnectionHandler = { [weak self] conn in
-                    self?.handleIncomingUSBConnection(conn)
-                }
-                listener.start(queue: self.networkQueue)
-                self.listener = listener
-            } catch {
-                Task { @MainActor in
-                    self.state?.isUSBListenerReady = false
-                }
             }
+            listener.newConnectionHandler = { [weak self] conn in
+                self?.handleIncomingUSBConnection(conn)
+            }
+            listener.start(queue: networkQueue)
+            self.listener = listener
+        } catch {
+            Task { @MainActor in
+                self.state?.isUSBListenerReady = false
+            }
+            scheduleUSBListenerRestart()
+        }
+    }
+
+    private func scheduleUSBListenerRestart() {
+        guard !listenerRestartScheduled else { return }
+        listenerRestartScheduled = true
+        networkQueue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self else { return }
+            self.listenerRestartScheduled = false
+            guard self.listener == nil else { return }
+            self.startUSBListenerOnNetworkQueue(port: self.usbListenerPort)
         }
     }
 
@@ -159,9 +203,14 @@ final class StreamClient {
         }
     }
 
-    func requestKeyframe() {
+    func requestKeyframe(force: Bool = false) {
         sendQueue.async { [weak self] in
             guard let self else { return }
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            if !force && nowNs >= self.lastKeyframeRequestNs && (nowNs - self.lastKeyframeRequestNs) < Self.keyframeDebounceNs {
+                return
+            }
+            self.lastKeyframeRequestNs = nowNs
             let pkt = AnnexPacket(msgType: .requestKeyframe, timestampUs: self.monotonicUs())
             self.send(packet: pkt)
         }
@@ -191,13 +240,16 @@ final class StreamClient {
         outboundConnection = connection
         connectionLock.unlock()
 
+        activeCodec = AnnexWireConstants.codecH264AnnexB
         activePin = pin
         activeHostLabel = hostLabel
         frameBuffer.reset()
         resetDecoderPipeline()
         framesInWindow = 0
         bytesInWindow = 0
-        statsWindowStart = DispatchTime.now().uptimeNanoseconds
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        statsWindowStart = nowNs
+        touchInboundActivity(nowNs: nowNs)
 
         connection.stateUpdateHandler = { [weak self] newState in
             guard let self else { return }
@@ -248,11 +300,25 @@ final class StreamClient {
         }
         activeConnection = nil
         activeTransport = nil
+        activeCodec = AnnexWireConstants.codecH264AnnexB
         activePin = ""
         activeHostLabel = ""
         frameBuffer.reset()
         resetDecoderPipeline()
         renderer?.clear()
+    }
+
+    private func touchInboundActivity(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        statsLock.lock()
+        lastInboundActivityNs = nowNs
+        statsLock.unlock()
+    }
+
+    private func readLastInboundActivityNs() -> UInt64 {
+        statsLock.lock()
+        let v = lastInboundActivityNs
+        statsLock.unlock()
+        return v
     }
 
     private func resetDecoderPipeline() {
@@ -268,7 +334,7 @@ final class StreamClient {
         }
     }
 
-    private func enqueueVideoFrame(_ data: Data, timestampUs: UInt64, isKeyframe: Bool) {
+    private func enqueueVideoFrame(_ data: Data, timestampUs: UInt64, isKeyframe: Bool, codec: UInt8) {
         var shouldSchedule = false
         var generation: UInt64 = 0
 
@@ -278,7 +344,7 @@ final class StreamClient {
             pendingFrames.removeAll(keepingCapacity: true)
             pendingFrameHead = 0
         }
-        pendingFrames.append(PendingVideoFrame(data: data, timestampUs: timestampUs))
+        pendingFrames.append(PendingVideoFrame(data: data, timestampUs: timestampUs, codec: codec))
         if !decodeScheduled {
             decodeScheduled = true
             shouldSchedule = true
@@ -315,12 +381,16 @@ final class StreamClient {
             }
             decodeLock.unlock()
 
-            decoder.decode(annexB: frame.data, timestampUs: frame.timestampUs)
+            decoder.decode(annexB: frame.data, timestampUs: frame.timestampUs, codec: frame.codec)
         }
     }
 
     private func sendHello(profile: DisplayProfile) {
         let deviceName = UIDevice.current.name
+        var flags: UInt8 = AnnexWireConstants.helloFlagSupportsCursor
+        if H264HardwareDecoder.supportsHardwareHEVC {
+            flags |= AnnexWireConstants.helloFlagSupportsHEVC
+        }
         let hello = HelloPayload(
             width: profile.width,
             height: profile.height,
@@ -328,7 +398,7 @@ final class StreamClient {
             deviceName: deviceName
         )
         if let payload = try? hello.encode() {
-            let pkt = AnnexPacket(msgType: .hello, timestampUs: monotonicUs(), payload: payload)
+            let pkt = AnnexPacket(msgType: .hello, flags: flags, timestampUs: monotonicUs(), payload: payload)
             enqueueSend(packet: pkt)
         }
     }
@@ -339,6 +409,20 @@ final class StreamClient {
         timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
         timer.setEventHandler { [weak self] in
             guard let self else { return }
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            let lastRx = self.readLastInboundActivityNs()
+            if nowNs > lastRx && (nowNs - lastRx) > Self.livenessTimeoutNs {
+                self.networkQueue.async { [weak self] in
+                    guard let self, self.activeConnection != nil else { return }
+                    self.teardownActiveConnection()
+                    Task { @MainActor in
+                        self.state?.streamConfig = nil
+                        self.state?.telemetry.reset()
+                        self.state?.phase = .idle
+                    }
+                }
+                return
+            }
             let ping = AnnexPacket(msgType: .ping, timestampUs: self.monotonicUs())
             self.send(packet: ping)
         }
@@ -357,7 +441,18 @@ final class StreamClient {
         let conn = outboundConnection
         connectionLock.unlock()
         guard let conn, let data = try? packet.encode() else { return }
-        conn.send(content: data, completion: .contentProcessed { _ in })
+        conn.send(content: data, completion: .contentProcessed { [weak self] error in
+            guard let self, error != nil else { return }
+            self.networkQueue.async { [weak self] in
+                guard let self, self.activeConnection === conn else { return }
+                self.teardownActiveConnection()
+                Task { @MainActor in
+                    self.state?.streamConfig = nil
+                    self.state?.telemetry.reset()
+                    self.state?.phase = .idle
+                }
+            }
+        })
     }
 
     private func receiveNext(on connection: NWConnection) {
@@ -394,6 +489,7 @@ final class StreamClient {
     }
 
     private func handlePacket(_ packet: AnnexPacket) {
+        touchInboundActivity()
         switch packet.msgType {
         case .authChallenge:
             guard packet.payload.count == AnnexWireConstants.authNonceLength else {
@@ -428,7 +524,9 @@ final class StreamClient {
             }
         case .streamConfig:
             if let cfg = try? StreamConfigPayload.decode(from: packet.payload) {
+                activeCodec = cfg.codec
                 renderer?.setVideoSize(CGSize(width: CGFloat(cfg.width), height: CGFloat(cfg.height)))
+                touchInboundActivity()
                 if pingTimer == nil {
                     startPingTimer()
                 }
@@ -443,8 +541,16 @@ final class StreamClient {
             bytesInWindow &+= UInt64(packet.payload.count)
             framesInWindow &+= 1
             let isKeyframe = (packet.flags & AnnexWireConstants.videoFlagKeyframe) != 0
-            enqueueVideoFrame(packet.payload, timestampUs: packet.timestampUs, isKeyframe: isKeyframe)
+            enqueueVideoFrame(packet.payload, timestampUs: packet.timestampUs, isKeyframe: isKeyframe, codec: activeCodec)
             updateStatsIfNeeded()
+        case .cursorShape:
+            if let shape = try? CursorShapePayload.decode(from: packet.payload) {
+                renderer?.updateCursorShape(shape)
+            }
+        case .cursorPos:
+            if let pos = try? CursorPosPayload.decode(from: packet.payload) {
+                renderer?.updateCursorPosition(pos)
+            }
         case .ping:
             let pong = AnnexPacket(msgType: .pong, timestampUs: packet.timestampUs)
             enqueueSend(packet: pong)

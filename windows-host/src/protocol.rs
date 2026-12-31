@@ -10,9 +10,17 @@ pub const MAX_PAYLOAD_LEN: usize = 16 * 1024 * 1024; // 16 MiB
 pub const MAX_CONTROL_PAYLOAD_LEN: usize = 64 * 1024; // 64 KiB
 
 pub const CODEC_H264_ANNEXB: u8 = 0;
+pub const CODEC_HEVC_ANNEXB: u8 = 1;
+
+pub const HELLO_FLAG_SUPPORTS_HEVC: u8 = 0x01;
+pub const HELLO_FLAG_SUPPORTS_CURSOR: u8 = 0x02;
 
 pub const VIDEO_FLAG_KEYFRAME: u8 = 0x01;
 pub const VIDEO_FLAG_HAS_SPS_PPS: u8 = 0x02;
+
+pub const CURSOR_FORMAT_BGRA_ALPHA: u8 = 0;
+pub const CURSOR_FORMAT_BGRA_MASKED: u8 = 1;
+pub const MAX_CURSOR_DIM: u16 = 256;
 
 pub const AUTH_STATUS_OK: u8 = 0;
 pub const AUTH_STATUS_FAILED: u8 = 1;
@@ -30,6 +38,8 @@ pub enum MessageType {
     AuthChallenge = 0x08,
     AuthResponse = 0x09,
     AuthResult = 0x0A,
+    CursorShape = 0x0B,
+    CursorPos = 0x0C,
 }
 
 impl TryFrom<u8> for MessageType {
@@ -47,6 +57,8 @@ impl TryFrom<u8> for MessageType {
             0x08 => Ok(Self::AuthChallenge),
             0x09 => Ok(Self::AuthResponse),
             0x0A => Ok(Self::AuthResult),
+            0x0B => Ok(Self::CursorShape),
+            0x0C => Ok(Self::CursorPos),
             other => bail!("unknown AnnexWire message type: 0x{other:02x}"),
         }
     }
@@ -374,6 +386,117 @@ impl AuthResultPayload {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorShapePayload {
+    pub width: u16,
+    pub height: u16,
+    pub hotspot_x: i16,
+    pub hotspot_y: i16,
+    pub format: u8,
+    pub pixels: Vec<u8>,
+}
+
+impl CursorShapePayload {
+    pub const HEADER_LEN: usize = 9;
+
+    fn validate_dims_and_format(width: u16, height: u16, format: u8) -> Result<usize> {
+        if width == 0 || height == 0 || width > MAX_CURSOR_DIM || height > MAX_CURSOR_DIM {
+            bail!(
+                "invalid cursor dimensions: {}x{} (must be 1..={})",
+                width,
+                height,
+                MAX_CURSOR_DIM
+            );
+        }
+        if format > CURSOR_FORMAT_BGRA_MASKED {
+            bail!("invalid cursor format: {format}");
+        }
+        Ok((width as usize) * (height as usize) * 4)
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let expected = Self::validate_dims_and_format(self.width, self.height, self.format)?;
+        if self.pixels.len() != expected {
+            bail!(
+                "CursorShape pixel length mismatch: expected {}, got {}",
+                expected,
+                self.pixels.len()
+            );
+        }
+        let mut out = Vec::with_capacity(Self::HEADER_LEN + expected);
+        out.extend_from_slice(&self.width.to_be_bytes());
+        out.extend_from_slice(&self.height.to_be_bytes());
+        out.extend_from_slice(&self.hotspot_x.to_be_bytes());
+        out.extend_from_slice(&self.hotspot_y.to_be_bytes());
+        out.push(self.format);
+        out.extend_from_slice(&self.pixels);
+        Ok(out)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() < Self::HEADER_LEN {
+            bail!("CursorShape payload too short: {} bytes", bytes.len());
+        }
+        let width = u16::from_be_bytes([bytes[0], bytes[1]]);
+        let height = u16::from_be_bytes([bytes[2], bytes[3]]);
+        let hotspot_x = i16::from_be_bytes([bytes[4], bytes[5]]);
+        let hotspot_y = i16::from_be_bytes([bytes[6], bytes[7]]);
+        let format = bytes[8];
+        let expected = Self::validate_dims_and_format(width, height, format)?;
+        if bytes.len() != Self::HEADER_LEN + expected {
+            bail!(
+                "CursorShape payload length mismatch: expected {}, got {}",
+                Self::HEADER_LEN + expected,
+                bytes.len()
+            );
+        }
+        Ok(Self {
+            width,
+            height,
+            hotspot_x,
+            hotspot_y,
+            format,
+            pixels: bytes[Self::HEADER_LEN..].to_vec(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorPosPayload {
+    pub visible: bool,
+    pub x: i16,
+    pub y: i16,
+}
+
+impl CursorPosPayload {
+    pub const ENCODED_LEN: usize = 5;
+
+    pub fn encode(&self) -> [u8; Self::ENCODED_LEN] {
+        let mut out = [0u8; Self::ENCODED_LEN];
+        out[0] = u8::from(self.visible);
+        out[1..3].copy_from_slice(&self.x.to_be_bytes());
+        out[3..5].copy_from_slice(&self.y.to_be_bytes());
+        out
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() != Self::ENCODED_LEN {
+            bail!(
+                "CursorPos payload must be {} bytes, got {}",
+                Self::ENCODED_LEN,
+                bytes.len()
+            );
+        }
+        Ok(Self {
+            visible: bytes[0] != 0,
+            x: i16::from_be_bytes([bytes[1], bytes[2]]),
+            y: i16::from_be_bytes([bytes[3], bytes[4]]),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +604,99 @@ mod tests {
             let decoded = AuthResultPayload::decode(&bytes).unwrap();
             assert_eq!(decoded, res);
         }
+    }
+
+    #[test]
+    fn cursor_shape_roundtrip() {
+        let shape = CursorShapePayload {
+            width: 2,
+            height: 2,
+            hotspot_x: 1,
+            hotspot_y: -1,
+            format: CURSOR_FORMAT_BGRA_MASKED,
+            pixels: vec![
+                0, 0, 0, 255, // opaque black
+                255, 255, 255, 255, // opaque white
+                255, 255, 255, 128, // XOR
+                0, 0, 0, 0, // transparent
+            ],
+        };
+        let bytes = shape.encode().unwrap();
+        assert_eq!(bytes.len(), 9 + 16);
+        assert_eq!(&bytes[0..2], &[0x00, 0x02]);
+        assert_eq!(&bytes[2..4], &[0x00, 0x02]);
+        assert_eq!(&bytes[4..6], &[0x00, 0x01]);
+        assert_eq!(&bytes[6..8], &[0xFF, 0xFF]);
+        assert_eq!(bytes[8], CURSOR_FORMAT_BGRA_MASKED);
+        let decoded = CursorShapePayload::decode(&bytes).unwrap();
+        assert_eq!(decoded, shape);
+    }
+
+    #[test]
+    fn cursor_shape_rejects_invalid_size() {
+        let zero = CursorShapePayload {
+            width: 0,
+            height: 2,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            format: CURSOR_FORMAT_BGRA_ALPHA,
+            pixels: vec![],
+        };
+        assert!(zero.encode().is_err());
+
+        let too_big = CursorShapePayload {
+            width: MAX_CURSOR_DIM + 1,
+            height: 1,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            format: CURSOR_FORMAT_BGRA_ALPHA,
+            pixels: vec![0u8; ((MAX_CURSOR_DIM + 1) as usize) * 4],
+        };
+        assert!(too_big.encode().is_err());
+
+        let bad_fmt = CursorShapePayload {
+            width: 1,
+            height: 1,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            format: 9,
+            pixels: vec![0u8; 4],
+        };
+        assert!(bad_fmt.encode().is_err());
+
+        let wrong_len = CursorShapePayload {
+            width: 2,
+            height: 2,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            format: CURSOR_FORMAT_BGRA_ALPHA,
+            pixels: vec![0u8; 8],
+        };
+        assert!(wrong_len.encode().is_err());
+        assert!(CursorShapePayload::decode(&[0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 2]).is_err());
+    }
+
+    #[test]
+    fn cursor_pos_roundtrip() {
+        let pos = CursorPosPayload {
+            visible: true,
+            x: 1234,
+            y: -12,
+        };
+        let bytes = pos.encode();
+        assert_eq!(bytes.len(), 5);
+        assert_eq!(bytes[0], 1);
+        assert_eq!(&bytes[1..3], &1234i16.to_be_bytes());
+        assert_eq!(&bytes[3..5], &(-12i16).to_be_bytes());
+        let decoded = CursorPosPayload::decode(&bytes).unwrap();
+        assert_eq!(decoded, pos);
+
+        let hidden = CursorPosPayload {
+            visible: false,
+            x: 0,
+            y: 0,
+        };
+        assert_eq!(CursorPosPayload::decode(&hidden.encode()).unwrap(), hidden);
+        assert!(CursorPosPayload::decode(&[0, 1, 2, 3]).is_err());
     }
 }

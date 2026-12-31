@@ -13,7 +13,7 @@ mod wifi;
 use anyhow::{bail, Result};
 use capture::{enumerate_monitors, rescue_windows_to_primary, select_best_monitor, MonitorInfo};
 use clap::{Parser, ValueEnum};
-use session::{run_session, SessionOptions};
+use session::{run_session, CodecPreference, SessionOptions};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -43,6 +43,23 @@ impl From<LangArg> for i18n::Language {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CodecArg {
+    Auto,
+    H264,
+    Hevc,
+}
+
+impl From<CodecArg> for CodecPreference {
+    fn from(arg: CodecArg) -> Self {
+        match arg {
+            CodecArg::Auto => CodecPreference::Auto,
+            CodecArg::H264 => CodecPreference::H264,
+            CodecArg::Hevc => CodecPreference::Hevc,
+        }
+    }
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "annex-host",
@@ -65,9 +82,13 @@ struct Cli {
     #[arg(long, default_value_t = 60)]
     fps: u8,
 
-    /// Target H.264 bitrate in Mbps
+    /// Target H.264/HEVC bitrate in Mbps
     #[arg(long, default_value_t = 25)]
     bitrate: u32,
+
+    /// Video codec preference: auto (HEVC if supported, else H.264), h264, or hevc
+    #[arg(long, value_enum, default_value_t = CodecArg::Auto)]
+    codec: CodecArg,
 
     /// Transport mode: usb (default, safest), both, or wifi
     #[arg(long, value_enum, default_value_t = TransportMode::Usb)]
@@ -249,30 +270,36 @@ fn main() -> Result<()> {
             .name("annex-usb-watch".to_string())
             .spawn(move || {
                 while !usb_shutdown.load(Ordering::Relaxed) {
+                    let mut sleep_ms = 400u64;
                     if !usb_active.load(Ordering::Relaxed) {
-                        if let Ok(devices) = usbmux::list_usb_devices() {
-                            for dev in devices {
-                                match usbmux::connect_device(dev.device_id, port) {
-                                    Ok(stream) => {
-                                        info!("connected over USB-C to DeviceID={}", dev.device_id);
-                                        debug!("USB-C device serial: {:?}", dev.serial_number);
-                                        match usb_tx.try_send(IncomingClient::Usb(stream)) {
-                                            Ok(()) => {}
-                                            Err(std::sync::mpsc::TrySendError::Full(_)) => {}
-                                            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                                                return;
+                        match usbmux::list_usb_devices() {
+                            Ok(devices) => {
+                                for dev in devices {
+                                    match usbmux::connect_device(dev.device_id, port) {
+                                        Ok(stream) => {
+                                            info!("connected over USB-C to DeviceID={}", dev.device_id);
+                                            debug!("USB-C device serial: {:?}", dev.serial_number);
+                                            match usb_tx.try_send(IncomingClient::Usb(stream)) {
+                                                Ok(()) => {}
+                                                Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                                                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                                                    return;
+                                                }
                                             }
+                                            break;
                                         }
-                                        break;
-                                    }
-                                    Err(_) => {
-                                        // iPad app may not be open yet; keep polling silently.
+                                        Err(_) => {
+                                            // iPad app may not be open yet; keep polling silently.
+                                        }
                                     }
                                 }
                             }
+                            Err(_) => {
+                                sleep_ms = 1000;
+                            }
                         }
                     }
-                    thread::sleep(Duration::from_millis(1500));
+                    thread::sleep(Duration::from_millis(sleep_ms));
                 }
             })?;
     }
@@ -307,6 +334,7 @@ fn main() -> Result<()> {
             bitrate_kbps: cli.bitrate.saturating_mul(1000),
             enable_input: !cli.no_input,
             auth_pin,
+            codec_preference: cli.codec.into(),
             transport_label: label,
         };
         if let Err(err) = run_session(stream, opts, Arc::clone(&shutdown)) {

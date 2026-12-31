@@ -1,6 +1,150 @@
 //! DXGI Desktop Duplication capture, hardware cursor compositing, and BT.709 BGRA -> NV12 conversion.
 
 use crate::input::MonitorRect;
+use crate::protocol::{
+    CursorPosPayload, CursorShapePayload, CURSOR_FORMAT_BGRA_ALPHA, CURSOR_FORMAT_BGRA_MASKED,
+    MAX_CURSOR_DIM,
+};
+
+#[derive(Debug, Default)]
+pub struct CursorUpdate {
+    pub shape: Option<CursorShapePayload>,
+    pub pos: Option<CursorPosPayload>,
+}
+
+/// Converts raw DXGI pointer shape bytes into an AnnexWire `CursorShapePayload`
+/// (BGRA8 alpha or BGRA8 masked format).
+/// Matches DXGI_OUTDUPL_POINTER_SHAPE_TYPE values: 1 = MONOCHROME, 2 = COLOR, 4 = MASKED_COLOR.
+pub fn convert_dxgi_pointer_shape(
+    shape_type: u32,
+    width: u32,
+    height: u32,
+    pitch: u32,
+    hotspot_x: i32,
+    hotspot_y: i32,
+    data: &[u8],
+) -> Option<CursorShapePayload> {
+    const POINTER_TYPE_MONOCHROME: u32 = 1;
+    const POINTER_TYPE_COLOR: u32 = 2;
+    const POINTER_TYPE_MASKED_COLOR: u32 = 4;
+
+    let max_dim = MAX_CURSOR_DIM as u32;
+    let cw = width as usize;
+    let cpitch = pitch as usize;
+    if cw == 0 || width > max_dim || data.is_empty() {
+        return None;
+    }
+
+    let hs_x = hotspot_x.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+    let hs_y = hotspot_y.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+
+    match shape_type {
+        POINTER_TYPE_COLOR => {
+            let ch = height as usize;
+            if ch == 0 || height > max_dim {
+                return None;
+            }
+            let row_bytes = cw * 4;
+            let mut pixels = vec![0u8; row_bytes * ch];
+            for cy in 0..ch {
+                let src_start = cy.checked_mul(cpitch)?;
+                let src_end = src_start.checked_add(row_bytes)?;
+                if src_end > data.len() {
+                    return None;
+                }
+                let dst_start = cy * row_bytes;
+                pixels[dst_start..dst_start + row_bytes]
+                    .copy_from_slice(&data[src_start..src_end]);
+            }
+            Some(CursorShapePayload {
+                width: width as u16,
+                height: height as u16,
+                hotspot_x: hs_x,
+                hotspot_y: hs_y,
+                format: CURSOR_FORMAT_BGRA_ALPHA,
+                pixels,
+            })
+        }
+        POINTER_TYPE_MONOCHROME => {
+            let real_h = (height / 2) as usize;
+            if real_h == 0 || real_h as u32 > max_dim {
+                return None;
+            }
+            let min_row_bytes = cw.div_ceil(8);
+            if cpitch < min_row_bytes {
+                return None;
+            }
+            let mut pixels = vec![0u8; cw * real_h * 4];
+            for cy in 0..real_h {
+                for cx in 0..cw {
+                    let byte_idx = cx / 8;
+                    let bit = 0x80u8 >> (cx % 8);
+                    let and_idx = cy * cpitch + byte_idx;
+                    let xor_idx = (cy + real_h) * cpitch + byte_idx;
+                    if xor_idx >= data.len() {
+                        return None;
+                    }
+                    let and_bit = (data[and_idx] & bit) != 0;
+                    let xor_bit = (data[xor_idx] & bit) != 0;
+                    let dst = (cy * cw + cx) * 4;
+                    let rgba = match (and_bit, xor_bit) {
+                        (false, false) => [0, 0, 0, 255],
+                        (false, true) => [255, 255, 255, 255],
+                        (true, true) => [255, 255, 255, 128],
+                        (true, false) => [0, 0, 0, 0],
+                    };
+                    pixels[dst..dst + 4].copy_from_slice(&rgba);
+                }
+            }
+            Some(CursorShapePayload {
+                width: width as u16,
+                height: real_h as u16,
+                hotspot_x: hs_x,
+                hotspot_y: hs_y,
+                format: CURSOR_FORMAT_BGRA_MASKED,
+                pixels,
+            })
+        }
+        POINTER_TYPE_MASKED_COLOR => {
+            let ch = height as usize;
+            if ch == 0 || height > max_dim {
+                return None;
+            }
+            let row_bytes = cw * 4;
+            let mut pixels = vec![0u8; row_bytes * ch];
+            for cy in 0..ch {
+                for cx in 0..cw {
+                    let sp = cy.checked_mul(cpitch)?.checked_add(cx * 4)?;
+                    if sp + 3 >= data.len() {
+                        return None;
+                    }
+                    let b = data[sp];
+                    let g = data[sp + 1];
+                    let r = data[sp + 2];
+                    let a = data[sp + 3];
+                    let dst = (cy * cw + cx) * 4;
+                    let px = if a == 0 {
+                        [b, g, r, 255]
+                    } else if b == 0 && g == 0 && r == 0 {
+                        [0, 0, 0, 0]
+                    } else {
+                        [b, g, r, 128]
+                    };
+                    pixels[dst..dst + 4].copy_from_slice(&px);
+                }
+            }
+            Some(CursorShapePayload {
+                width: width as u16,
+                height: height as u16,
+                hotspot_x: hs_x,
+                hotspot_y: hs_y,
+                format: CURSOR_FORMAT_BGRA_MASKED,
+                pixels,
+            })
+        }
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct MonitorInfo {
@@ -207,7 +351,10 @@ pub fn bgra_to_nv12_bt709(
 
 #[cfg(windows)]
 mod platform {
-    use super::{bgra_to_nv12_bt709, even_dim, MonitorInfo};
+    use super::{
+        bgra_to_nv12_bt709, convert_dxgi_pointer_shape, even_dim, CursorUpdate, MonitorInfo,
+    };
+    use crate::protocol::CursorPosPayload;
     use anyhow::{bail, Context, Result};
     use tracing::{info, warn};
     use windows::core::{Interface, PCWSTR};
@@ -519,6 +666,7 @@ mod platform {
         _enumerator: ID3D11VideoProcessorEnumerator,
         processor: ID3D11VideoProcessor,
         bgra_base: ID3D11Texture2D,
+        bgra_base_view: ID3D11VideoProcessorInputView,
         bgra_work: ID3D11Texture2D,
         bgra_work_view: ID3D11VideoProcessorInputView,
         nv12_pool: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
@@ -614,6 +762,15 @@ mod platform {
                         },
                     },
                 };
+                let mut bgra_base_view = None;
+                video_device.CreateVideoProcessorInputView(
+                    &bgra_base,
+                    &enumerator,
+                    &in_view_desc,
+                    Some(&mut bgra_base_view),
+                )?;
+                let bgra_base_view = bgra_base_view.context("bgra_base_view null")?;
+
                 let mut bgra_work_view = None;
                 video_device.CreateVideoProcessorInputView(
                     &bgra_work,
@@ -688,6 +845,7 @@ mod platform {
                     _enumerator: enumerator,
                     processor,
                     bgra_base,
+                    bgra_base_view,
                     bgra_work,
                     bgra_work_view,
                     nv12_pool,
@@ -714,11 +872,20 @@ mod platform {
         gpu_converter: Option<GpuNv12Converter>,
         bgra_buffer: Vec<u8>,
         has_frame: bool,
+        dirty_video: bool,
+        remote_cursor: bool,
         cursor: CursorState,
+        cursor_shape_dirty: bool,
+        last_sent_cursor_pos: Option<CursorPosPayload>,
     }
 
     impl DesktopCapturer {
-        pub fn new(monitor: MonitorInfo, req_width: u32, req_height: u32) -> Result<Self> {
+        pub fn new(
+            monitor: MonitorInfo,
+            req_width: u32,
+            req_height: u32,
+            remote_cursor: bool,
+        ) -> Result<Self> {
             let dst_width = even_dim(if req_width > 0 { req_width } else { monitor.width });
             let dst_height = even_dim(if req_height > 0 { req_height } else { monitor.height });
 
@@ -734,7 +901,11 @@ mod platform {
                 gpu_converter: None,
                 bgra_buffer: Vec::new(),
                 has_frame: false,
+                dirty_video: false,
+                remote_cursor,
                 cursor: CursorState::default(),
+                cursor_shape_dirty: false,
+                last_sent_cursor_pos: None,
             })
         }
 
@@ -748,6 +919,63 @@ mod platform {
 
         pub fn d3d11_device(&self) -> &ID3D11Device {
             &self.device
+        }
+
+        pub fn has_pending_video(&self) -> bool {
+            self.dirty_video
+        }
+
+        fn take_cursor_update(&mut self) -> CursorUpdate {
+            if !self.remote_cursor {
+                return CursorUpdate::default();
+            }
+
+            let mut update = CursorUpdate::default();
+            let mut shape_sent = false;
+            if self.cursor_shape_dirty && !self.cursor.shape_data.is_empty() {
+                if let Some(shape) = convert_dxgi_pointer_shape(
+                    self.cursor.shape_info.Type,
+                    self.cursor.shape_info.Width,
+                    self.cursor.shape_info.Height,
+                    self.cursor.shape_info.Pitch,
+                    self.cursor.shape_info.HotSpot.x,
+                    self.cursor.shape_info.HotSpot.y,
+                    &self.cursor.shape_data,
+                ) {
+                    update.shape = Some(shape);
+                    shape_sent = true;
+                }
+                self.cursor_shape_dirty = false;
+            }
+
+            let pos = if self.cursor.visible {
+                let sw = self.monitor.width.max(1) as f64;
+                let sh = self.monitor.height.max(1) as f64;
+                let sx = ((self.cursor.x as f64) * (self.dst_width as f64) / sw)
+                    .round()
+                    .clamp(i16::MIN as f64, i16::MAX as f64) as i16;
+                let sy = ((self.cursor.y as f64) * (self.dst_height as f64) / sh)
+                    .round()
+                    .clamp(i16::MIN as f64, i16::MAX as f64) as i16;
+                CursorPosPayload {
+                    visible: true,
+                    x: sx,
+                    y: sy,
+                }
+            } else {
+                CursorPosPayload {
+                    visible: false,
+                    x: 0,
+                    y: 0,
+                }
+            };
+
+            if Some(pos) != self.last_sent_cursor_pos || (shape_sent && pos.visible) {
+                self.last_sent_cursor_pos = Some(pos);
+                update.pos = Some(pos);
+            }
+
+            update
         }
 
         fn init_dxgi(
@@ -830,6 +1058,9 @@ mod platform {
             self.staging = None;
             self.gpu_converter = None;
             self.has_frame = false;
+            self.dirty_video = false;
+            self.cursor_shape_dirty = !self.cursor.shape_data.is_empty();
+            self.last_sent_cursor_pos = None;
             Ok(())
         }
 
@@ -995,9 +1226,10 @@ mod platform {
             }
         }
 
-        /// Composites cursor directly on a tiny GPU sub-region (<= 128x128) and runs
-        /// D3D11 VideoProcessor BGRA -> NV12 conversion entirely in GPU VRAM.
-        fn convert_gpu_frame(&mut self) -> Result<ID3D11Texture2D> {
+        /// Converts the latest GPU frame from BGRA -> NV12 entirely in GPU VRAM.
+        /// When `remote_cursor` is true, skips `bgra_work` copy and ALL cursor staging/Map(READ)
+        /// synchronization for a 100% asynchronous GPU pipeline.
+        fn convert_gpu_frame(&mut self, remote_cursor: bool) -> Result<ID3D11Texture2D> {
             let src_w = self.monitor.width;
             let src_h = self.monitor.height;
             let dst_w = self.dst_width;
@@ -1022,100 +1254,106 @@ mod platform {
 
             let gpu = self.gpu_converter.as_mut().unwrap();
             unsafe {
-                self.context.CopyResource(&gpu.bgra_work, &gpu.bgra_base);
+                let input_view = if remote_cursor {
+                    gpu.bgra_base_view.clone()
+                } else {
+                    self.context.CopyResource(&gpu.bgra_work, &gpu.bgra_base);
 
-                // Composite cursor into ONLY the tiny cursor bounding box (~4 KB instead of 15.5 MB)
-                if self.cursor.visible && !self.cursor.shape_data.is_empty() {
-                    let cw = self.cursor.shape_info.Width as i32;
-                    let raw_ch = self.cursor.shape_info.Height as i32;
-                    let ch = if self.cursor.shape_info.Type
-                        == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32
-                    {
-                        raw_ch / 2
-                    } else {
-                        raw_ch
-                    };
-                    let ox = self.cursor.x - self.cursor.shape_info.HotSpot.x;
-                    let oy = self.cursor.y - self.cursor.shape_info.HotSpot.y;
-                    let x0 = ox.clamp(0, src_w as i32);
-                    let y0 = oy.clamp(0, src_h as i32);
-                    let x1 = (ox + cw).clamp(0, src_w as i32);
-                    let y1 = (oy + ch).clamp(0, src_h as i32);
-                    let bw = (x1 - x0) as u32;
-                    let bh = (y1 - y0) as u32;
-
-                    if bw > 0
-                        && bh > 0
-                        && bw <= GpuNv12Converter::CURSOR_STAGING_SIZE
-                        && bh <= GpuNv12Converter::CURSOR_STAGING_SIZE
-                    {
-                        let src_box = D3D11_BOX {
-                            left: x0 as u32,
-                            top: y0 as u32,
-                            front: 0,
-                            right: x1 as u32,
-                            bottom: y1 as u32,
-                            back: 1,
-                        };
-                        self.context.CopySubresourceRegion(
-                            &gpu.cursor_staging,
-                            0,
-                            0,
-                            0,
-                            0,
-                            &gpu.bgra_base,
-                            0,
-                            Some(&src_box),
-                        );
-
-                        let mut mapped = Default::default();
-                        if self
-                            .context
-                            .Map(&gpu.cursor_staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                            .is_ok()
+                    // Legacy fallback for older clients: composite cursor into tiny bounding box
+                    if self.cursor.visible && !self.cursor.shape_data.is_empty() {
+                        let cw = self.cursor.shape_info.Width as i32;
+                        let raw_ch = self.cursor.shape_info.Height as i32;
+                        let ch = if self.cursor.shape_info.Type
+                            == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32
                         {
-                            let row_bytes = (bw as usize) * 4;
-                            gpu.cursor_tmp.resize(row_bytes * (bh as usize), 0);
-                            let src_ptr = mapped.pData as *const u8;
-                            let src_pitch = mapped.RowPitch as usize;
-                            for row in 0..(bh as usize) {
-                                let s = std::slice::from_raw_parts(
-                                    src_ptr.add(row * src_pitch),
-                                    row_bytes,
-                                );
-                                gpu.cursor_tmp[row * row_bytes..(row + 1) * row_bytes]
-                                    .copy_from_slice(s);
-                            }
-                            self.context.Unmap(&gpu.cursor_staging, 0);
+                            raw_ch / 2
+                        } else {
+                            raw_ch
+                        };
+                        let ox = self.cursor.x - self.cursor.shape_info.HotSpot.x;
+                        let oy = self.cursor.y - self.cursor.shape_info.HotSpot.y;
+                        let x0 = ox.clamp(0, src_w as i32);
+                        let y0 = oy.clamp(0, src_h as i32);
+                        let x1 = (ox + cw).clamp(0, src_w as i32);
+                        let y1 = (oy + ch).clamp(0, src_h as i32);
+                        let bw = (x1 - x0) as u32;
+                        let bh = (y1 - y0) as u32;
 
-                            // Blend cursor into the small local patch by temporarily shifting origin
-                            let orig_x = self.cursor.x;
-                            let orig_y = self.cursor.y;
-                            let mut tmp_cursor = std::mem::take(&mut gpu.cursor_tmp);
-                            self.cursor.x = orig_x - x0;
-                            self.cursor.y = orig_y - y0;
-                            Self::composite_cursor_into(
-                                &self.cursor,
-                                &mut tmp_cursor,
-                                bw as usize,
-                                bh as usize,
-                                row_bytes,
-                            );
-                            self.cursor.x = orig_x;
-                            self.cursor.y = orig_y;
-
-                            self.context.UpdateSubresource(
-                                &gpu.bgra_work,
+                        if bw > 0
+                            && bh > 0
+                            && bw <= GpuNv12Converter::CURSOR_STAGING_SIZE
+                            && bh <= GpuNv12Converter::CURSOR_STAGING_SIZE
+                        {
+                            let src_box = D3D11_BOX {
+                                left: x0 as u32,
+                                top: y0 as u32,
+                                front: 0,
+                                right: x1 as u32,
+                                bottom: y1 as u32,
+                                back: 1,
+                            };
+                            self.context.CopySubresourceRegion(
+                                &gpu.cursor_staging,
+                                0,
+                                0,
+                                0,
+                                0,
+                                &gpu.bgra_base,
                                 0,
                                 Some(&src_box),
-                                tmp_cursor.as_ptr() as *const _,
-                                row_bytes as u32,
-                                0,
                             );
-                            gpu.cursor_tmp = tmp_cursor;
+
+                            let mut mapped = Default::default();
+                            if self
+                                .context
+                                .Map(&gpu.cursor_staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                                .is_ok()
+                            {
+                                let row_bytes = (bw as usize) * 4;
+                                gpu.cursor_tmp.resize(row_bytes * (bh as usize), 0);
+                                let src_ptr = mapped.pData as *const u8;
+                                let src_pitch = mapped.RowPitch as usize;
+                                for row in 0..(bh as usize) {
+                                    let s = std::slice::from_raw_parts(
+                                        src_ptr.add(row * src_pitch),
+                                        row_bytes,
+                                    );
+                                    gpu.cursor_tmp[row * row_bytes..(row + 1) * row_bytes]
+                                        .copy_from_slice(s);
+                                }
+                                self.context.Unmap(&gpu.cursor_staging, 0);
+
+                                // Blend cursor into the small local patch by temporarily shifting origin
+                                let orig_x = self.cursor.x;
+                                let orig_y = self.cursor.y;
+                                let mut tmp_cursor = std::mem::take(&mut gpu.cursor_tmp);
+                                self.cursor.x = orig_x - x0;
+                                self.cursor.y = orig_y - y0;
+                                Self::composite_cursor_into(
+                                    &self.cursor,
+                                    &mut tmp_cursor,
+                                    bw as usize,
+                                    bh as usize,
+                                    row_bytes,
+                                );
+                                self.cursor.x = orig_x;
+                                self.cursor.y = orig_y;
+
+                                self.context.UpdateSubresource(
+                                    &gpu.bgra_work,
+                                    0,
+                                    Some(&src_box),
+                                    tmp_cursor.as_ptr() as *const _,
+                                    row_bytes as u32,
+                                    0,
+                                );
+                                gpu.cursor_tmp = tmp_cursor;
+                            }
                         }
                     }
-                }
+
+                    gpu.bgra_work_view.clone()
+                };
 
                 let idx = gpu.pool_idx;
                 gpu.pool_idx = (gpu.pool_idx + 1) % gpu.nv12_pool.len();
@@ -1123,7 +1361,7 @@ mod platform {
 
                 let mut stream = [D3D11_VIDEO_PROCESSOR_STREAM {
                     Enable: true.into(),
-                    pInputSurface: std::mem::ManuallyDrop::new(Some(gpu.bgra_work_view.clone())),
+                    pInputSurface: std::mem::ManuallyDrop::new(Some(input_view)),
                     ..Default::default()
                 }];
                 let blt_res = gpu.video_context.VideoProcessorBlt(
@@ -1139,13 +1377,14 @@ mod platform {
             }
         }
 
-        /// Zero-copy GPU capture: acquires DXGI frame and converts BGRA -> NV12 entirely on GPU.
-        /// Returns `Ok(Some(nv12_texture))` when a frame is ready, or `Ok(None)` when idle.
+        /// Zero-copy GPU capture: acquires DXGI frame, separates mouse-only wakes from desktop updates,
+        /// and converts BGRA -> NV12 entirely on GPU when `allow_encode` or `force_send` is set.
         pub fn capture_gpu_nv12(
             &mut self,
             timeout_ms: u32,
+            allow_encode: bool,
             force_send: bool,
-        ) -> Result<Option<ID3D11Texture2D>> {
+        ) -> Result<(Option<ID3D11Texture2D>, CursorUpdate)> {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource = None;
 
@@ -1157,14 +1396,17 @@ mod platform {
             match acquire_res {
                 Ok(()) => {}
                 Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                    if !self.has_frame || !force_send {
-                        return Ok(None);
+                    let cursor_upd = self.take_cursor_update();
+                    if self.has_frame && (force_send || (allow_encode && self.dirty_video)) {
+                        self.dirty_video = false;
+                        let tex = self.convert_gpu_frame(self.remote_cursor)?;
+                        return Ok((Some(tex), cursor_upd));
                     }
-                    return Ok(Some(self.convert_gpu_frame()?));
+                    return Ok((None, cursor_upd));
                 }
                 Err(err) if err.code() == DXGI_ERROR_ACCESS_LOST => {
                     self.recreate_duplication()?;
-                    return Ok(None);
+                    return Ok((None, CursorUpdate::default()));
                 }
                 Err(err) => {
                     bail!("AcquireNextFrame failed: {err}");
@@ -1172,10 +1414,12 @@ mod platform {
             }
 
             let update_res = (|| -> Result<()> {
+                let mut cursor_changed = false;
                 if info.LastMouseUpdateTime != 0 {
                     self.cursor.visible = info.PointerPosition.Visible.as_bool();
                     self.cursor.x = info.PointerPosition.Position.x;
                     self.cursor.y = info.PointerPosition.Position.y;
+                    cursor_changed = true;
                 }
 
                 if info.PointerShapeBufferSize > 0 {
@@ -1193,55 +1437,65 @@ mod platform {
                     };
                     if let Err(err) = res {
                         warn!("GetFramePointerShape failed: {err}");
+                    } else {
+                        self.cursor_shape_dirty = true;
+                        cursor_changed = true;
                     }
                 }
 
-                if let Some(res) = resource {
-                    let src_tex: ID3D11Texture2D = res.cast().context("cast ID3D11Texture2D")?;
-                    let mut desc = D3D11_TEXTURE2D_DESC::default();
-                    unsafe { src_tex.GetDesc(&mut desc) };
+                let desktop_changed =
+                    !self.has_frame || info.LastPresentTime != 0 || info.AccumulatedFrames > 0;
+                if desktop_changed {
+                    if let Some(res) = resource {
+                        let src_tex: ID3D11Texture2D = res.cast().context("cast ID3D11Texture2D")?;
+                        let mut desc = D3D11_TEXTURE2D_DESC::default();
+                        unsafe { src_tex.GetDesc(&mut desc) };
 
-                    if self.monitor.width != desc.Width || self.monitor.height != desc.Height {
-                        self.monitor.width = desc.Width;
-                        self.monitor.height = desc.Height;
-                        self.dst_width = even_dim(desc.Width);
-                        self.dst_height = even_dim(desc.Height);
-                        if let Ok(monitors) = enumerate_monitors() {
-                            if let Some(updated) = monitors
-                                .into_iter()
-                                .find(|m| m.name == self.monitor.name)
-                            {
-                                self.monitor = updated;
+                        if self.monitor.width != desc.Width || self.monitor.height != desc.Height {
+                            self.monitor.width = desc.Width;
+                            self.monitor.height = desc.Height;
+                            self.dst_width = even_dim(desc.Width);
+                            self.dst_height = even_dim(desc.Height);
+                            if let Ok(monitors) = enumerate_monitors() {
+                                if let Some(updated) = monitors
+                                    .into_iter()
+                                    .find(|m| m.name == self.monitor.name)
+                                {
+                                    self.monitor = updated;
+                                }
                             }
                         }
-                    }
 
-                    let need_recreate = match &self.gpu_converter {
-                        Some(g) => {
-                            g.src_w != desc.Width
-                                || g.src_h != desc.Height
-                                || g.dst_w != self.dst_width
-                                || g.dst_h != self.dst_height
+                        let need_recreate = match &self.gpu_converter {
+                            Some(g) => {
+                                g.src_w != desc.Width
+                                    || g.src_h != desc.Height
+                                    || g.dst_w != self.dst_width
+                                    || g.dst_h != self.dst_height
+                            }
+                            None => true,
+                        };
+                        if need_recreate {
+                            self.gpu_converter = Some(GpuNv12Converter::new(
+                                &self.device,
+                                &self.context,
+                                desc.Width,
+                                desc.Height,
+                                self.dst_width,
+                                self.dst_height,
+                            )?);
                         }
-                        None => true,
-                    };
-                    if need_recreate {
-                        self.gpu_converter = Some(GpuNv12Converter::new(
-                            &self.device,
-                            &self.context,
-                            desc.Width,
-                            desc.Height,
-                            self.dst_width,
-                            self.dst_height,
-                        )?);
-                    }
 
-                    if let Some(ref gpu) = self.gpu_converter {
-                        unsafe {
-                            self.context.CopyResource(&gpu.bgra_base, &src_tex);
+                        if let Some(ref gpu) = self.gpu_converter {
+                            unsafe {
+                                self.context.CopyResource(&gpu.bgra_base, &src_tex);
+                            }
                         }
+                        self.has_frame = true;
+                        self.dirty_video = true;
                     }
-                    self.has_frame = true;
+                } else if !self.remote_cursor && cursor_changed && self.has_frame {
+                    self.dirty_video = true;
                 }
                 Ok(())
             })();
@@ -1251,20 +1505,26 @@ mod platform {
             }
 
             update_res?;
-            if !self.has_frame {
-                return Ok(None);
+            let cursor_upd = self.take_cursor_update();
+            if self.has_frame && (force_send || (allow_encode && self.dirty_video)) {
+                self.dirty_video = false;
+                let tex = self.convert_gpu_frame(self.remote_cursor)?;
+                return Ok((Some(tex), cursor_upd));
             }
-            Ok(Some(self.convert_gpu_frame()?))
+            Ok((None, cursor_upd))
         }
 
-        /// Converts `self.bgra_buffer` to NV12 while compositing the hardware cursor in-place
-        /// by saving/restoring only the tiny cursor bounding box (zero 15MB full-frame clone!).
+        /// Converts `self.bgra_buffer` to NV12. When `remote_cursor` is false, composites the
+        /// hardware cursor in-place by saving/restoring only the tiny cursor bounding box.
         fn convert_current_frame_to_nv12(&mut self, nv12_out: &mut Vec<u8>) {
             let w = self.monitor.width as usize;
             let h = self.monitor.height as usize;
             let stride = w * 4;
 
-            let saved_patch = if self.cursor.visible && !self.cursor.shape_data.is_empty() {
+            let saved_patch = if !self.remote_cursor
+                && self.cursor.visible
+                && !self.cursor.shape_data.is_empty()
+            {
                 let cw = self.cursor.shape_info.Width as i32;
                 let raw_ch = self.cursor.shape_info.Height as i32;
                 let ch = if self.cursor.shape_info.Type
@@ -1320,14 +1580,14 @@ mod platform {
         }
 
         /// Captures the latest desktop frame into `nv12_out`.
-        /// Returns `Ok(true)` if a new frame (or forced keyframe) was written to `nv12_out`,
-        /// or `Ok(false)` when idle so the encoder and USB-C socket stay completely unqueued.
+        /// Separates mouse-only wakes from desktop updates when `remote_cursor` is true.
         pub fn capture_nv12(
             &mut self,
             timeout_ms: u32,
+            allow_encode: bool,
             force_send: bool,
             nv12_out: &mut Vec<u8>,
-        ) -> Result<bool> {
+        ) -> Result<(bool, CursorUpdate)> {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource = None;
 
@@ -1339,26 +1599,30 @@ mod platform {
             match acquire_res {
                 Ok(()) => {}
                 Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                    if !self.has_frame || !force_send {
-                        return Ok(false);
+                    let cursor_upd = self.take_cursor_update();
+                    if self.has_frame && (force_send || (allow_encode && self.dirty_video)) {
+                        self.dirty_video = false;
+                        self.convert_current_frame_to_nv12(nv12_out);
+                        return Ok((true, cursor_upd));
                     }
-                    self.convert_current_frame_to_nv12(nv12_out);
-                    return Ok(true);
+                    return Ok((false, cursor_upd));
                 }
                 Err(err) if err.code() == DXGI_ERROR_ACCESS_LOST => {
                     self.recreate_duplication()?;
-                    return Ok(false);
+                    return Ok((false, CursorUpdate::default()));
                 }
                 Err(err) => {
                     bail!("AcquireNextFrame failed: {err}");
                 }
             }
 
-            let result = (|| -> Result<bool> {
+            let result = (|| -> Result<()> {
+                let mut cursor_changed = false;
                 if info.LastMouseUpdateTime != 0 {
                     self.cursor.visible = info.PointerPosition.Visible.as_bool();
                     self.cursor.x = info.PointerPosition.Position.x;
                     self.cursor.y = info.PointerPosition.Position.y;
+                    cursor_changed = true;
                 }
 
                 if info.PointerShapeBufferSize > 0 {
@@ -1376,73 +1640,86 @@ mod platform {
                     };
                     if let Err(err) = res {
                         warn!("GetFramePointerShape failed: {err}");
+                    } else {
+                        self.cursor_shape_dirty = true;
+                        cursor_changed = true;
                     }
                 }
 
-                if let Some(res) = resource {
-                    let src_tex: ID3D11Texture2D = res.cast().context("cast ID3D11Texture2D")?;
-                    let mut desc = D3D11_TEXTURE2D_DESC::default();
-                    unsafe { src_tex.GetDesc(&mut desc) };
+                let desktop_changed =
+                    !self.has_frame || info.LastPresentTime != 0 || info.AccumulatedFrames > 0;
+                if desktop_changed {
+                    if let Some(res) = resource {
+                        let src_tex: ID3D11Texture2D = res.cast().context("cast ID3D11Texture2D")?;
+                        let mut desc = D3D11_TEXTURE2D_DESC::default();
+                        unsafe { src_tex.GetDesc(&mut desc) };
 
-                    let staging = self.ensure_staging(desc.Width, desc.Height)?;
-                    unsafe {
-                        self.context.CopyResource(&staging, &src_tex);
-                        let mut mapped = Default::default();
-                        self.context
-                            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                            .context("Map staging texture failed")?;
+                        let staging = self.ensure_staging(desc.Width, desc.Height)?;
+                        unsafe {
+                            self.context.CopyResource(&staging, &src_tex);
+                            let mut mapped = Default::default();
+                            self.context
+                                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                                .context("Map staging texture failed")?;
 
-                        let row_bytes = (desc.Width as usize) * 4;
-                        let total_bytes = row_bytes * (desc.Height as usize);
-                        if self.bgra_buffer.len() != total_bytes {
-                            self.bgra_buffer.resize(total_bytes, 0);
+                            let row_bytes = (desc.Width as usize) * 4;
+                            let total_bytes = row_bytes * (desc.Height as usize);
+                            if self.bgra_buffer.len() != total_bytes {
+                                self.bgra_buffer.resize(total_bytes, 0);
+                            }
+                            let src_ptr = mapped.pData as *const u8;
+                            let src_pitch = mapped.RowPitch as usize;
+                            for y in 0..(desc.Height as usize) {
+                                let src_row =
+                                    std::slice::from_raw_parts(src_ptr.add(y * src_pitch), row_bytes);
+                                self.bgra_buffer[y * row_bytes..(y + 1) * row_bytes]
+                                    .copy_from_slice(src_row);
+                            }
+                            self.context.Unmap(&staging, 0);
                         }
-                        let src_ptr = mapped.pData as *const u8;
-                        let src_pitch = mapped.RowPitch as usize;
-                        for y in 0..(desc.Height as usize) {
-                            let src_row = std::slice::from_raw_parts(src_ptr.add(y * src_pitch), row_bytes);
-                            self.bgra_buffer[y * row_bytes..(y + 1) * row_bytes]
-                                .copy_from_slice(src_row);
-                        }
-                        self.context.Unmap(&staging, 0);
-                    }
-                    if self.monitor.width != desc.Width || self.monitor.height != desc.Height {
-                        self.monitor.width = desc.Width;
-                        self.monitor.height = desc.Height;
-                        self.dst_width = even_dim(desc.Width);
-                        self.dst_height = even_dim(desc.Height);
-                        if let Ok(monitors) = enumerate_monitors() {
-                            if let Some(updated) = monitors
-                                .into_iter()
-                                .find(|m| m.name == self.monitor.name)
-                            {
-                                self.monitor = updated;
+                        if self.monitor.width != desc.Width || self.monitor.height != desc.Height {
+                            self.monitor.width = desc.Width;
+                            self.monitor.height = desc.Height;
+                            self.dst_width = even_dim(desc.Width);
+                            self.dst_height = even_dim(desc.Height);
+                            if let Ok(monitors) = enumerate_monitors() {
+                                if let Some(updated) = monitors
+                                    .into_iter()
+                                    .find(|m| m.name == self.monitor.name)
+                                {
+                                    self.monitor = updated;
+                                }
                             }
                         }
+                        self.has_frame = true;
+                        self.dirty_video = true;
                     }
-                    self.has_frame = true;
+                } else if !self.remote_cursor && cursor_changed && self.has_frame {
+                    self.dirty_video = true;
                 }
 
-                if !self.has_frame {
-                    return Ok(false);
-                }
-
-                self.convert_current_frame_to_nv12(nv12_out);
-                Ok(true)
+                Ok(())
             })();
 
             unsafe {
                 let _ = self.duplication.ReleaseFrame();
             }
 
-            result
+            result?;
+            let cursor_upd = self.take_cursor_update();
+            if self.has_frame && (force_send || (allow_encode && self.dirty_video)) {
+                self.dirty_video = false;
+                self.convert_current_frame_to_nv12(nv12_out);
+                return Ok((true, cursor_upd));
+            }
+            Ok((false, cursor_upd))
         }
     }
 }
 
 #[cfg(not(windows))]
 mod platform {
-    use super::MonitorInfo;
+    use super::{CursorUpdate, MonitorInfo};
     use anyhow::{bail, Result};
 
     pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
@@ -1460,7 +1737,12 @@ mod platform {
     pub struct DesktopCapturer;
 
     impl DesktopCapturer {
-        pub fn new(_monitor: MonitorInfo, _req_width: u32, _req_height: u32) -> Result<Self> {
+        pub fn new(
+            _monitor: MonitorInfo,
+            _req_width: u32,
+            _req_height: u32,
+            _remote_cursor: bool,
+        ) -> Result<Self> {
             bail!("DXGI Desktop Duplication is only supported on Windows")
         }
 
@@ -1472,12 +1754,17 @@ mod platform {
             unreachable!()
         }
 
+        pub fn has_pending_video(&self) -> bool {
+            false
+        }
+
         pub fn capture_nv12(
             &mut self,
             _timeout_ms: u32,
+            _allow_encode: bool,
             _force_send: bool,
             _nv12_out: &mut Vec<u8>,
-        ) -> Result<bool> {
+        ) -> Result<(bool, CursorUpdate)> {
             bail!("DXGI Desktop Duplication is only supported on Windows")
         }
     }
@@ -1549,5 +1836,80 @@ mod tests {
         for &uv in &out[16..] {
             assert!((uv as i32 - 128).abs() <= 2);
         }
+    }
+
+    #[test]
+    fn converts_color_cursor_shape_with_stride() {
+        // 2x2 color cursor with 12-byte pitch (4 bytes padding per row)
+        let data = vec![
+            1, 2, 3, 255, 4, 5, 6, 128, 0xAA, 0xAA, 0xAA, 0xAA, // row 0
+            7, 8, 9, 0, 10, 11, 12, 64, 0xBB, 0xBB, 0xBB, 0xBB, // row 1
+        ];
+        let shape = convert_dxgi_pointer_shape(2, 2, 2, 12, 1, 0, &data).unwrap();
+        assert_eq!(shape.width, 2);
+        assert_eq!(shape.height, 2);
+        assert_eq!(shape.hotspot_x, 1);
+        assert_eq!(shape.hotspot_y, 0);
+        assert_eq!(shape.format, CURSOR_FORMAT_BGRA_ALPHA);
+        assert_eq!(
+            shape.pixels,
+            vec![
+                1, 2, 3, 255, 4, 5, 6, 128, // row 0
+                7, 8, 9, 0, 10, 11, 12, 64, // row 1
+            ]
+        );
+    }
+
+    #[test]
+    fn converts_monochrome_cursor_shape() {
+        // 2x1 monochrome cursor (total height = 2: row 0 = AND, row 1 = XOR)
+        // Pixel 0: AND=0, XOR=0 -> opaque black
+        // Pixel 1: AND=0, XOR=1 -> opaque white
+        // Pixel 2: AND=1, XOR=1 -> XOR invert (alpha 128)
+        // Pixel 3: AND=1, XOR=0 -> transparent (alpha 0)
+        let data = vec![0b0011_0000, 0b0110_0000];
+        let shape = convert_dxgi_pointer_shape(1, 4, 2, 1, 2, 0, &data).unwrap();
+        assert_eq!(shape.width, 4);
+        assert_eq!(shape.height, 1);
+        assert_eq!(shape.format, CURSOR_FORMAT_BGRA_MASKED);
+        assert_eq!(
+            shape.pixels,
+            vec![
+                0, 0, 0, 255, // (0,0) black
+                255, 255, 255, 255, // (0,1) white
+                255, 255, 255, 128, // (1,1) XOR
+                0, 0, 0, 0, // (1,0) transparent
+            ]
+        );
+    }
+
+    #[test]
+    fn converts_masked_color_cursor_shape_and_rejects_bad_bounds() {
+        let data = vec![
+            10, 20, 30, 0, // a==0 -> opaque
+            0, 0, 0, 255, // a!=0, rgb==0 -> transparent
+            40, 50, 60, 255, // a!=0, rgb!=0 -> XOR
+        ];
+        // Truncated data (only 12 bytes for 4x1 = 16 bytes) must return None
+        assert!(convert_dxgi_pointer_shape(4, 4, 1, 16, 0, 0, &data).is_none());
+
+        let mut full = data;
+        full.extend_from_slice(&[0, 0, 0, 0]); // pixel 3: a==0 -> opaque black
+        let shape = convert_dxgi_pointer_shape(4, 4, 1, 16, 0, 0, &full).unwrap();
+        assert_eq!(shape.format, CURSOR_FORMAT_BGRA_MASKED);
+        assert_eq!(
+            shape.pixels,
+            vec![
+                10, 20, 30, 255, // opaque
+                0, 0, 0, 0, // transparent
+                40, 50, 60, 128, // XOR
+                0, 0, 0, 255, // opaque black
+            ]
+        );
+
+        // Oversized cursor rejected
+        assert!(convert_dxgi_pointer_shape(2, MAX_CURSOR_DIM as u32 + 1, 1, 1200, 0, 0, &full).is_none());
+        // Unknown shape type rejected
+        assert!(convert_dxgi_pointer_shape(99, 1, 1, 4, 0, 0, &full).is_none());
     }
 }

@@ -11,7 +11,7 @@ const USBMUX_MSG_PLIST: u32 = 8;
 const USBMUX_HEADER_LEN: usize = 16;
 const MAX_PLIST_LEN: usize = 2 * 1024 * 1024;
 
-const CLIENT_VERSION: &str = "annex-host/0.1.0";
+const CLIENT_VERSION: &str = concat!("annex-host/", env!("CARGO_PKG_VERSION"));
 const PROG_NAME: &str = "annex-host";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

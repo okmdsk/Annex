@@ -1,6 +1,6 @@
 [package]
 name = "annex-host"
-version = "0.1.0"
+version = "0.1.3"
 edition = "2021"
 description = "Ultra-low-latency Windows 11 extended display host streaming to iPad Air 11-inch (M4)"
 license = "MIT"

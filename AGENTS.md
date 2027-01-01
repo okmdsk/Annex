@@ -2,9 +2,9 @@
 
 ## Repository Overview
 Annex is an ultra-low-latency extended display system from **Windows 11 Pro** to **iPad Air 11-inch (M4)**:
-- `windows-host/`: Rust Windows host (`annex-host.exe`) — DXGI capture, hardware H.264 encode, USB-C (`usbmuxd`) and opt-in Wi-Fi streaming.
-- `ipad-client/AnnexCore/`: Swift package — shared `AnnexWire v1` protocol, H.264 parsing, display profiles, input coordinate mapping.
-- `ipad-client/AnnexDisplay/`: iPadOS app (`AnnexDisplay.xcodeproj`, scheme `AnnexDisplay`) — SwiftUI + VideoToolbox + Metal client.
+- `windows-host/`: Rust Windows host (`annex-host.exe`) — GPU zero-copy DXGI capture, hardware HEVC (H.265) / H.264 encode (auto H.264 fallback), remote cursor streaming, USB-C (`usbmuxd`) and opt-in Wi-Fi streaming.
+- `ipad-client/AnnexCore/`: Swift package — shared `AnnexWire v1` protocol, H.264 / HEVC Annex-B parsing, display profiles, input coordinate mapping.
+- `ipad-client/AnnexDisplay/`: iPadOS app (`AnnexDisplay.xcodeproj`, scheme `AnnexDisplay`) — SwiftUI + VideoToolbox (H.264 / HEVC) + single-pass Metal client with remote cursor compositing.
 - `scripts/`: Windows installer (`install.ps1`), uninstaller (`uninstall.ps1`), and Virtual Display Driver setup (`setup-vdd.ps1`).
 - `docs/`: `protocol.md` (wire protocol spec) and `ai-build-guide.md` (end-to-end AI-assisted build & setup runbook).
 

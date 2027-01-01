@@ -12,9 +12,9 @@ An ultra-low-latency extended display system that extends your Windows 11 Pro de
 
 ## Architecture
 
-- **`windows-host/` (Rust)**: Captures the extended display via DXGI and streams hardware-encoded H.264 video.
-- **`ipad-client/AnnexCore/` (Swift Package)**: Shared protocol (`AnnexWire v1`), H.264 parsing, display profiles, and input coordinate mapping.
-- **`ipad-client/AnnexDisplay/` (iPadOS App)**: SwiftUI client with VideoToolbox decoding and Metal rendering; forwards touch, Apple Pencil, and trackpad input back to Windows.
+- **`windows-host/` (Rust)**: Captures the extended display via GPU zero-copy DXGI and streams hardware-encoded HEVC (H.265) / H.264 video (automatic H.264 fallback), with asynchronous remote cursor updates.
+- **`ipad-client/AnnexCore/` (Swift Package)**: Shared protocol (`AnnexWire v1`), H.264 / HEVC Annex-B parsing, display profiles, and input coordinate mapping.
+- **`ipad-client/AnnexDisplay/` (iPadOS App)**: SwiftUI client with VideoToolbox decoding (H.264 / HEVC) and single-pass Metal rendering with remote cursor compositing; forwards touch, Apple Pencil, and trackpad input back to Windows.
 - **`scripts/`**: Windows installer (`install.ps1`), uninstaller (`uninstall.ps1`), and Virtual Display Driver setup (`setup-vdd.ps1`).
 - **`docs/protocol.md`**: `AnnexWire v1` binary protocol specification.
 - **`AGENTS.md` / `docs/ai-build-guide.md`**: Step-by-step build and setup runbook for AI coding agents assisting non-technical users on Windows and macOS (`CLAUDE.md` points to them as well).
@@ -147,7 +147,8 @@ When `annex-host.exe` runs (even without `--tray`), an icon appears in the notif
 | `--monitor <INDEX>` | Auto-select | Explicitly specify the monitor index to stream |
 | `--port <PORT>` | `9876` | TCP port for Wi-Fi listening and USB-C tunneling |
 | `--fps <FPS>` | `60` | Target frame rate |
-| `--bitrate <MBPS>` | `25` | Target H.264 bitrate (Mbps) |
+| `--bitrate <MBPS>` | `25` | Target HEVC / H.264 bitrate (Mbps) |
+| `--codec <auto\|h264\|hevc>` | `auto` | Video codec preference (`auto` uses hardware HEVC if supported, else H.264; falls back to H.264 on error) |
 | `--mode <usb\|both\|wifi>` | `usb` | Initial listening transport (Wi-Fi can be toggled ON/OFF later from the tray) |
 | `--pin <PIN>` | Auto-generated (6 digits) | Fixed PIN required for Wi-Fi connections (4+ chars; also configurable via `ANNEX_PIN`) |
 | `--lang <en\|ja>` | Saved / OS language | System tray UI language (also configurable via `ANNEX_LANG`) |
@@ -191,7 +192,7 @@ Remove-NetFirewallRule -DisplayName "Annex Display Host (TCP)", "Annex Display H
 
 Tap the small pill button in the top-right corner to open the **HUD**, providing:
 - Connection mode badge (`USB-C` / `Wi-Fi`)
-- Current resolution, FPS, and RTT (round-trip latency in ms)
+- Current resolution, active codec (`HEVC` / `H.264`), FPS, and RTT (round-trip latency in ms)
 - Request keyframe (if video becomes corrupted)
 - Toggle touch input ON/OFF
 - Switch language (`EN` / `日本語`)
@@ -237,9 +238,9 @@ Windows 11 Pro の画面を **iPad Air 11-inch (M4)** へ拡張して 2 画面�
 
 ## 全体構成
 
-- **`windows-host/`（Rust）**: DXGI で仮想ディスプレイを取得し、ハードウェアエンコードした H.264 映像を配信します。
-- **`ipad-client/AnnexCore/`（Swift Package）**: 共通プロトコル（`AnnexWire v1`）、H.264 解析、解像度プロファイル、入力座標変換を担当します。
-- **`ipad-client/AnnexDisplay/`（iPadOS アプリ）**: SwiftUI + VideoToolbox デコード + Metal 描画のクライアント。タッチ・Apple Pencil・トラックパッド入力を Windows へ転送します。
+- **`windows-host/`（Rust）**: GPU ゼロコピーの DXGI で仮想ディスプレイを取得し、ハードウェアエンコードした HEVC (H.265) / H.264 映像（自動で H.264 フォールバック）および非同期のリモートカーソル情報を配信します。
+- **`ipad-client/AnnexCore/`（Swift Package）**: 共通プロトコル（`AnnexWire v1`）、H.264 / HEVC Annex-B 解析、解像度プロファイル、入力座標変換を担当します。
+- **`ipad-client/AnnexDisplay/`（iPadOS アプリ）**: SwiftUI + VideoToolbox デコード（H.264 / HEVC）+ 単一パス Metal 描画（リモートカーソル合成対応）のクライアント。タッチ・Apple Pencil・トラックパッド入力を Windows へ転送します。
 - **`scripts/`**: Windows インストーラー（`install.ps1`）、アンインストーラー（`uninstall.ps1`）、Virtual Display Driver 設定スクリプト（`setup-vdd.ps1`）。
 - **`docs/protocol.md`**: `AnnexWire v1` バイナリプロトコル仕様。
 - **`AGENTS.md` / `docs/ai-build-guide.md`**: 技術に詳しくない方向けの Windows / Mac 両対応 AI エージェント向けビルド＆セットアップ手順書（`CLAUDE.md` からも参照されます）。
@@ -372,7 +373,8 @@ cargo build --release
 | `--monitor <INDEX>` | 自動選択 | 配信するモニター番号を明示指定 |
 | `--port <PORT>` | `9876` | Wi-Fi 待機および USB-C トンネルの TCP ポート |
 | `--fps <FPS>` | `60` | 目標フレームレート |
-| `--bitrate <MBPS>` | `25` | H.264 目標ビットレート（Mbps） |
+| `--bitrate <MBPS>` | `25` | HEVC / H.264 目標ビットレート（Mbps） |
+| `--codec <auto\|h264\|hevc>` | `auto` | 映像コーデック優先設定（`auto` はハードウェア HEVC 対応時に使用し、未対応・エラー時は自動で H.264 へフォールバック） |
 | `--mode <usb\|both\|wifi>` | `usb` | 起動時の待受トランスポート（トレイから後から Wi-Fi を ON/OFF 可能） |
 | `--pin <PIN>` | 自動生成（6桁） | Wi-Fi 接続時に要求する固定 PIN（4文字以上。環境変数 `ANNEX_PIN` でも指定可） |
 | `--lang <en\|ja>` | 保存値 / OS 言語 | システムトレイ UI の表示言語（環境変数 `ANNEX_LANG` でも指定可） |
@@ -416,7 +418,7 @@ Remove-NetFirewallRule -DisplayName "Annex Display Host (TCP)", "Annex Display H
 
 画面右上の小さなピル型ボタンをタップすると **HUD** が開き、以下の情報と操作にアクセスできます。
 - 接続方式バッジ（`USB-C` / `Wi-Fi`）
-- 現在の解像度・FPS・RTT（往復遅延 ms）
+- 現在の解像度・使用コーデック（`HEVC` / `H.264`）・FPS・RTT（往復遅延 ms）
 - キーフレーム再要求（映像乱れ時）
 - タッチ入力の ON/OFF 切替
 - 表示言語の切替（`EN` / `日本語`）
